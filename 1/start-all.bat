@@ -115,7 +115,7 @@ echo   Tuning : imgsz=%TUNE_IMGSZ%  frame_rate=%TUNE_FRAME_RATE%  box_prediction
 echo            models=%TUNE_MODEL_SEQUENCE%
 echo.
 
-echo [1/3] Backend API (port 8001)
+echo [1/4] Backend API (port 8001)
 netstat -ano | findstr /r /c:"TCP.*:8001 .*LISTENING" >nul 2>&1
 if not errorlevel 1 (
   echo   [SKIP] port 8001 already listening - reusing the running backend.
@@ -131,7 +131,7 @@ if not errorlevel 1 (
 )
 echo.
 
-echo [2/3] Web Admin (port 5173)
+echo [2/4] Web Admin (port 5173)
 netstat -ano | findstr /r /c:"TCP.*:5173 .*LISTENING" >nul 2>&1
 if not errorlevel 1 (
   echo   [SKIP] port 5173 already listening - frontend is already running.
@@ -146,18 +146,35 @@ if not errorlevel 1 (
 )
 echo.
 
-echo [3/3] Opening browser...
+echo [3/4] Official Site (port 5174)
+netstat -ano | findstr /r /c:"TCP.*:5174 .*LISTENING" >nul 2>&1
+if not errorlevel 1 (
+  echo   [SKIP] port 5174 already listening - site is already running.
+) else (
+  if not defined NODEEXE (
+    echo   [FAIL] node not found. Site cannot start.
+  ) else (
+    start "ZhiTong Site" cmd /k cd /d %~dp0site ^&^& set "PATH=E:\;%%PATH%%" ^&^& npm run dev
+    echo   started, waiting 6s ...
+    timeout /t 6 /nobreak >nul
+  )
+)
+echo.
+
+echo [4/4] Opening browser...
 echo =========================================
 echo   Startup Complete
-echo   - Web Admin : http://localhost:5173
-echo   - API Docs  : http://127.0.0.1:8001/docs
-echo   - Health    : http://127.0.0.1:8001/health
+echo   - Official Site : http://localhost:5174
+echo   - Web Admin     : http://localhost:5173
+echo   - API Docs      : http://127.0.0.1:8001/docs
+echo   - Health        : http://127.0.0.1:8001/health
 echo =========================================
 echo.
 echo Tips:
 echo   - backend code changed  -^> run restart-backend.bat
-echo   - frontend only         -^> nothing to do, vite hot-reloads
+echo   - frontend/site changed -^> nothing to do, vite hot-reloads
 echo   - stop services         -^> close the black windows
 echo.
+start http://localhost:5174
 start http://localhost:5173
 pause

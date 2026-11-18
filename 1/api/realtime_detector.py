@@ -3231,7 +3231,24 @@ class RealtimeViolationDetector:
                         logger.debug(f"[RealtimeDetector] 违规告警文本绘制失败: {e}")
             
             status = self.get_status()
-            fps_text = f"FPS: {status['current_fps']:.1f}"
+            # ★2026-11-19 修正：原来直接显示 current_fps，那是个毫秒级的瞬时值，
+            #   绝大多数时刻算出来是 0.0，画面上长期挂着 "FPS: 0.0"（误导且难看）。
+            #   改为按 processed_frames 的增量做 1 秒滑窗 EMA，再不行退回 avg_fps。
+            try:
+                _now = time.time()
+                _cnt = int(status.get('processed_frames') or 0)
+                _ts = getattr(self, '_fps_ema_ts', 0.0)
+                _prev = getattr(self, '_fps_ema_cnt', 0)
+                _ema = getattr(self, '_fps_ema', 0.0)
+                if _ts and (_now - _ts) >= 1.0:
+                    _rate = (_cnt - _prev) / (_now - _ts)
+                    if 0 <= _rate < 200:
+                        _ema = _rate if _ema <= 0 else 0.65 * _ema + 0.35 * _rate
+                self._fps_ema, self._fps_ema_ts, self._fps_ema_cnt = _ema, _now, _cnt
+                _show = _ema if _ema > 0 else float(status.get('avg_fps') or 0.0)
+            except Exception:
+                _show = float(status.get('avg_fps') or 0.0)
+            fps_text = f"FPS: {_show:.1f}"
             cv2.putText(frame, fps_text, (10, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
             
             return frame

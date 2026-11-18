@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+@theme {
+  --color-void: #05060a;
+  --color-deep: #090b12;
+  --color-surface: #0e1119;
+  --color-ink: #eef3f9;
+  --color-ink-2: #aab6c8;
+  --color-muted: #6f7c90;
+  --color-line: rgba(255, 255, 255, 0.08);
+  --color-line-2: rgba(255, 255, 255, 0.16);
+  --color-accent: #6fe3f2;
+  --color-accent-soft: rgba(111, 227, 242, 0.12);
+  --color-signal: #46e39b;
+  --color-warn: #ffb84d;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC",
+    "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background: var(--color-void);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+::selection {
+  background: rgba(111, 227, 242, 0.25);
+  color: #fff;
+}
+
+/* 细网格底纹 */
+.grid-veil::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(circle at 50% 42%, #000 28%, transparent 82%);
+}
+
+/* 缓慢漂移的光斑 */
+@keyframes drift-a {
+  0%, 100% { transform: translate3d(-4%, -2%, 0) scale(1); }
+  50% { transform: translate3d(6%, 4%, 0) scale(1.12); }
+}
+@keyframes drift-b {
+  0%, 100% { transform: translate3d(3%, 2%, 0) scale(1.05); }
+  50% { transform: translate3d(-6%, -4%, 0) scale(0.95); }
+}
+.blob-a { animation: drift-a 26s ease-in-out infinite; }
+.blob-b { animation: drift-b 34s ease-in-out infinite; }
+
+/* 细扫描线 */
+@keyframes scan {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(1200%); }
+}
+.scanline { animation: scan 9s linear infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .blob-a, .blob-b, .scanline { animation: none; }
+}
