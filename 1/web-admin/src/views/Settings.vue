@@ -277,12 +277,12 @@
         <el-tab-pane label="用户管理" name="user">
           <div class="tab-content">
             <div class="user-header">
-              <el-button type="primary" @click="showAddUserDialog = true">
+              <el-button type="primary" @click="openAddUser">
                 <el-icon><Plus /></el-icon> 添加用户
               </el-button>
             </div>
 
-            <el-table :data="users" v-loading="loading" stripe>
+            <el-table :data="users" v-loading="loading" stripe empty-text="暂无用户数据（加载失败时请检查后端与登录状态）">
               <el-table-column prop="id" label="ID" width="80" />
               <el-table-column prop="username" label="用户名" width="120" />
               <el-table-column prop="name" label="姓名" width="100" />
@@ -355,7 +355,8 @@
     <el-dialog v-model="showAddUserDialog" :title="editingUser ? '编辑用户' : '添加用户'" width="500px">
       <el-form :model="userForm" label-width="100px">
         <el-form-item label="用户名" required>
-          <el-input v-model="userForm.username" />
+          <el-input v-model="userForm.username" :disabled="!!editingUser" />
+          <span v-if="editingUser" class="el-form-item__error">用户名创建后不可修改</span>
         </el-form-item>
         <el-form-item label="姓名" required>
           <el-input v-model="userForm.name" />
@@ -389,6 +390,7 @@ import { Plus, Refresh } from '@element-plus/icons-vue'
 // api 即 index.js 的默认导出（axios 实例，baseURL=/api），用于运行时设置接口
 import api, { getModels, switchModel, unloadModel, initModels, getPerformance, resetPerformance } from '@/api'
 import { getPlugins, switchPlugin, setSceneMode, getSceneModes } from '@/api'
+import { getUsers, createUser, updateUser, removeUser } from '@/api'
 import DeviceList from './DeviceList.vue'
 import QuotaMonitor from './QuotaMonitor.vue'
 import SystemLog from './SystemLog.vue'
@@ -580,11 +582,25 @@ const userForm = reactive({
   role: 'operator'
 })
 
-const users = ref([
-  { id: 1, username: 'admin', name: '管理员', email: 'admin@example.com', role: 'admin', status: true, created_at: '2026-01-01 00:00:00' },
-  { id: 2, username: 'operator', name: '操作员', email: 'operator@example.com', role: 'operator', status: true, created_at: '2026-01-15 10:30:00' },
-  { id: 3, username: 'monitor', name: '监控员', email: 'monitor@example.com', role: 'operator', status: false, created_at: '2026-02-20 14:00:00' }
-])
+// ★2026-11-26：不再使用前端硬编码用户。列表、增删改、启停全部走后端。
+const users = ref([])
+
+const loadUsers = async () => {
+  loading.value = true
+  try {
+    const res = await getUsers()
+    if (res.success) {
+      users.value = (res.data?.users || []).map(u => ({ ...u, status: !!u.is_active }))
+    } else {
+      ElMessage.error(res.message || '加载用户失败')
+    }
+  } catch (err) {
+    console.error('加载用户失败', err)
+    ElMessage.error(err?.response?.data?.message || err?.response?.data?.detail || '加载用户失败')
+  } finally {
+    loading.value = false
+  }
+}
 
 const modelStatus = ref({})
 const performanceStats = ref({})
@@ -668,6 +684,7 @@ const handleResetPerformance = async () => {
 }
 
 onMounted(() => {
+  loadUsers()                // 2026-11-26：用户列表以后端数据库为准
   loadModelStatus()
   loadPerformance()
   loadApiKeys()
@@ -719,25 +736,59 @@ const clearApiKeys = () => {
   ElMessage.success('已清除保存的API Key')
 }
 
-const saveUser = () => {
-  if (editingUser.value) {
-    const index = users.value.findIndex(u => u.id === editingUser.value.id)
-    if (index !== -1) {
-      users.value[index] = { ...users.value[index], ...userForm }
-    }
-    ElMessage.success('用户信息更新成功')
-  } else {
-    users.value.unshift({
-      id: Date.now(),
-      ...userForm,
-      status: true,
-      created_at: new Date().toLocaleString('zh-CN')
-    })
-    ElMessage.success('用户添加成功')
-  }
-  showAddUserDialog.value = false
+function resetUserForm() {
+  Object.keys(userForm).forEach(k => { userForm[k] = '' })
+  userForm.role = 'operator'
+}
+
+const openAddUser = () => {
   editingUser.value = null
-  Object.keys(userForm).forEach(k => userForm[k] = '')
+  resetUserForm()
+  showAddUserDialog.value = true
+}
+
+const saveUser = async () => {
+  if (editingUser.value) {
+    const payload = {
+      name: userForm.name,
+      email: userForm.email,
+      role: userForm.role
+    }
+    if (userForm.password) payload.password = userForm.password
+    try {
+      const res = await updateUser(editingUser.value.id, payload)
+      if (!res.success) throw new Error(res.message || '更新失败')
+      ElMessage.success('用户信息更新成功')
+      showAddUserDialog.value = false
+      editingUser.value = null
+      resetUserForm()
+      await loadUsers()
+    } catch (err) {
+      ElMessage.error(err?.response?.data?.message || err?.response?.data?.detail || err.message || '更新失败')
+    }
+    return
+  }
+
+  if (!userForm.username?.trim() || !userForm.password) {
+    ElMessage.warning('用户名和密码不能为空')
+    return
+  }
+  try {
+    const res = await createUser({
+      username: userForm.username.trim(),
+      password: userForm.password,
+      name: userForm.name,
+      email: userForm.email,
+      role: userForm.role
+    })
+    if (!res.success) throw new Error(res.message || '创建失败')
+    ElMessage.success('用户添加成功')
+    showAddUserDialog.value = false
+    resetUserForm()
+    await loadUsers()
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.message || err?.response?.data?.detail || err.message || '创建失败')
+  }
 }
 
 const editUser = (row) => {
@@ -753,15 +804,29 @@ const editUser = (row) => {
 const deleteUser = async (row) => {
   try {
     await ElMessageBox.confirm(`确定删除用户 ${row.name}?`, '警告', { type: 'warning' })
-    users.value = users.value.filter(u => u.id !== row.id)
-    ElMessage.success('用户删除成功')
   } catch (err) {
-    if (err !== 'cancel') ElMessage.error('删除失败')
+    return
+  }
+  try {
+    const res = await removeUser(row.id)
+    if (!res.success) throw new Error(res.message || '删除失败')
+    ElMessage.success('用户删除成功')
+    await loadUsers()
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.message || err?.response?.data?.detail || err.message || '删除失败')
   }
 }
 
-const toggleUserStatus = (row) => {
-  ElMessage.success(row.status ? '用户已启用' : '用户已禁用')
+const toggleUserStatus = async (row) => {
+  const next = !!row.status
+  try {
+    const res = await updateUser(row.id, { is_active: next })
+    if (!res.success) throw new Error(res.message || '更新失败')
+    ElMessage.success(next ? '用户已启用' : '用户已禁用')
+  } catch (err) {
+    row.status = !next   // 后端失败时回滚开关，避免界面再次制造假状态
+    ElMessage.error(err?.response?.data?.message || err?.response?.data?.detail || err.message || '状态更新失败')
+  }
 }
 
 const formatTime = (time) => {

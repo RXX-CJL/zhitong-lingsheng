@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>智瞳灵声 · 实时识别演示</title>
+  <style>
+    :root{color-scheme:dark;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:#080e18;color:#e7f0fa}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% -20%,#173047 0,#0a1421 48%,#080e18 100%)}
+    .shell{width:min(1500px,100%);margin:auto;padding:24px clamp(16px,3vw,42px) 32px}header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:18px}.brand{display:flex;align-items:center;gap:13px}.mark{width:42px;height:42px;border:1px solid #39d6ca;border-radius:13px;display:grid;place-items:center;color:#49e2d5;font-weight:800;font-size:18px;box-shadow:0 0 24px #22d3c51a}h1{margin:0;font-size:clamp(20px,2.3vw,29px);letter-spacing:.02em}.subtitle{margin-top:4px;color:#90a7bc;font-size:13px}.live{display:flex;align-items:center;gap:9px;color:#a9bed0;font-size:13px;white-space:nowrap}.dot{width:8px;height:8px;background:#ffbd54;border-radius:50%;box-shadow:0 0 12px #ffbd5470}.dot.on{background:#38d99c;box-shadow:0 0 12px #38d99c88}
+    .stage{position:relative;width:100%;aspect-ratio:16/9;min-height:280px;overflow:hidden;border:1px solid #293c50;border-radius:16px;background:#03070c;box-shadow:0 20px 70px #0008}.stage img,.stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%}.stage img,.stage video{object-fit:contain}.stage canvas{pointer-events:none}.empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#a3b7c9;background:linear-gradient(140deg,#0c1724dd,#09111caa);pointer-events:none}.empty strong{display:block;color:#e7f0fa;font-size:19px;margin-bottom:8px}.empty span{font-size:13px;line-height:1.7}.hud{position:absolute;z-index:2;left:16px;top:15px;display:flex;flex-wrap:wrap;gap:8px;pointer-events:none}.chip{padding:7px 10px;border:1px solid #ffffff1a;border-radius:8px;background:#07121dd9;color:#c6d6e5;font-size:12px;backdrop-filter:blur(8px)}.chip b{color:#f4f8fc;font-variant-numeric:tabular-nums;font-weight:650}.legend{position:absolute;z-index:2;right:16px;top:15px;display:flex;gap:12px;padding:9px 11px;border:1px solid #ffffff1a;border-radius:8px;background:#07121dd9;color:#b9cad9;font-size:12px;backdrop-filter:blur(8px)}.legend span{display:flex;align-items:center;gap:7px}.sample{width:20px;height:0;border-top:2px solid #58e5a7}.sample.pred{border-top:2px dashed #55d9ee}.under{display:flex;justify-content:space-between;gap:18px;margin-top:14px;color:#8298ad;font-size:12px;line-height:1.65}.under strong{color:#c4d3e1;font-weight:600}.age-note{color:#6f879b;text-align:right}
+    @media(max-width:700px){.shell{padding:16px 12px 24px}.stage{min-height:220px;border-radius:11px}.under{display:block}.age-note{text-align:left;margin-top:7px}.legend{top:auto;bottom:12px;right:10px}.hud{left:10px;top:10px;gap:5px}.chip{font-size:11px;padding:6px 8px}}
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header><div class="brand"><div class="mark">智</div><div><h1>路口实时感知</h1><div class="subtitle">车辆检测与轨迹跟随 · CARLA 演示视图</div></div></div><div class="live"><i class="dot" id="liveDot"></i><span id="liveLabel">等待视频源</span></div></header>
+    <section class="stage" id="stage" aria-label="实时交通视频和车辆识别框">
+      <img id="rawVideo" src="/api/realtime/demo/raw" alt="实时原帧视频"><video id="sourceVideo" muted playsinline loop></video><canvas id="overlay"></canvas>
+      <div class="hud"><div class="chip">来源 <b id="source">—</b></div><div class="chip">原帧流 <b id="rawFps">—</b></div><div class="chip">检测 <b id="detFps">—</b></div><div class="chip">目标 <b id="targetCount">0</b></div><div class="chip">检测帧 <b id="detFrame">—</b></div><div class="chip">结果年龄 <b id="age">—</b></div><div class="chip">单帧耗时 <b id="latency">—</b></div></div>
+      <div class="legend"><span><i class="sample"></i>本次检测</span><span><i class="sample pred"></i>轨迹跟随</span></div>
+      <div class="empty" id="empty"><div><strong>正在等待实时画面</strong><span>请先在管理端启动 CARLA 检测。<br>该页面只展示原始视频与车辆检测 / 跟踪框。</span></div></div>
+    </section>
+    <footer class="under"><div><strong>实线框</strong>表示最近一次模型检测；<strong>虚线框</strong>表示同一车辆轨迹的短时光流跟随。跟随只改善显示连续性，不作为新的检测或违规证据。</div><div class="age-note">识别轨迹按后端下发的最长保留时间自动隐藏（默认 3.2 秒）。<span id="rawFrame"></span></div></footer>
+  </main>
+<script>
+(() => {
+  const stage = document.getElementById('stage');
+  const canvas = document.getElementById('overlay');
+  const ctx = canvas.getContext('2d');
+  const dot = document.getElementById('liveDot');
+  const empty = document.getElementById('empty');
+  const video = document.getElementById('rawVideo');
+  const sourceVideo = document.getElementById('sourceVideo');
+  let activeMedia = video;
+  let sourceEpoch = -1;
+  const ui = {
+    live: document.getElementById('liveLabel'),
+    source: document.getElementById('source'),
+    fps: document.getElementById('detFps'),
+    rawFps: document.getElementById('rawFps'),
+    count: document.getElementById('targetCount'),
+    frame: document.getElementById('detFrame'),
+    age: document.getElementById('age'),
+    latency: document.getElementById('latency'),
+    raw: document.getElementById('rawFrame')
+  };
+  let snapshot = null;
+  let receivedAt = 0;
+  let sourceWidth = 1920;
+  let sourceHeight = 1080;
+  let lastVisualFrameId = -1;
+
+  function fitCanvas() {
+    const rect = stage.getBoundingClientRect();
+    const imageRect = activeMedia.getBoundingClientRect();
+    const availableWidth = imageRect.width || rect.width;
+    const availableHeight = imageRect.height || rect.height;
+    const aspect = sourceWidth / sourceHeight;
+    const displayWidth = Math.min(availableWidth, availableHeight * aspect);
+    const displayHeight = displayWidth / aspect;
+    canvas.style.inset = 'auto';
+    canvas.style.left = `${imageRect.left - rect.left + (availableWidth - displayWidth) / 2}px`;
+    canvas.style.top = `${imageRect.top - rect.top + (availableHeight - displayHeight) / 2}px`;
+    canvas.style.width = `${displayWidth}px`;
+    canvas.style.height = `${displayHeight}px`;
+    const scale = Math.max(1, window.devicePixelRatio || 1);
+    const width = Math.max(1, Math.round(displayWidth * scale));
+    const height = Math.max(1, Math.round(displayHeight * scale));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+  }
+
+  new ResizeObserver(fitCanvas).observe(stage);
+  window.addEventListener('resize', fitCanvas);
+
+  async function pollOverlay() {
+    try {
+      const response = await fetch('/api/realtime/demo/overlay', { cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = (await response.json()).data || {};
+      if (data.source_mode === 'file') {
+        // 文件源用原生 <video>，必须把原帧 MJPEG 的 src 清掉；
+        // 只设 display:none 浏览器仍会持续拉流，后端就会每帧 copy+encode 4K。
+        if (video.getAttribute('src')) video.removeAttribute('src');
+        video.style.display = 'none';
+        sourceVideo.style.display = 'block';
+        activeMedia = sourceVideo;
+        if (sourceEpoch !== Number(data.source_epoch)) {
+          sourceEpoch = Number(data.source_epoch);
+          sourceVideo.src = `/api/realtime/demo/source?source_epoch=${sourceEpoch}`;
+          sourceVideo.onloadedmetadata = () => {
+            const t = Number(data.visual_media_time);
+            if (Number.isFinite(t) && t > 0) sourceVideo.currentTime = t;
+            sourceVideo.play().catch(() => {});
+            empty.style.display = 'none';
+            fitCanvas();
+          };
+        }
+      } else {
+        sourceVideo.style.display = 'none';
+        if (!video.getAttribute('src')) video.src = '/api/realtime/demo/raw';
+        video.style.display = 'block';
+        activeMedia = video;
+      }
+      // 原生播放按 1x 走，后端的媒体时间随处理能力实时追赶；
+      // 两者一旦有固定偏移，框就会落在车后面/空气上。小偏差用播放速率
+      // 缓慢拉回，大偏差直接对齐一次（启动/卡顿后）。
+      if (activeMedia === sourceVideo && sourceVideo.readyState >= 2) {
+        const media = Number(data.visual_media_time);
+        if (Number.isFinite(media) && media >= 0) {
+          const drift = sourceVideo.currentTime - media;
+          if (Math.abs(drift) > 1.2) {
+            sourceVideo.currentTime = media + 0.03;
+            sourceVideo.play().catch(() => {});
+          } else {
+            const rate = Math.max(0.85, Math.min(1.15, 1 - drift * 0.15));
+            if (Math.abs(sourceVideo.playbackRate - rate) > 0.01) {
+              sourceVideo.playbackRate = rate;
+            }
+          }
+        }
+      }
+      const visualFrameId = Number(data.visual_frame_id ?? data.source_frame_id ?? -1);
+      if (visualFrameId !== lastVisualFrameId) {
+        snapshot = data;
+        receivedAt = performance.now();
+        lastVisualFrameId = visualFrameId;
+      } else if (snapshot) {
+        snapshot.source_frame_id = data.source_frame_id;
+        snapshot.running = data.running;
+        snapshot.detection_age_ms = data.detection_age_ms;
+        snapshot.detect_fps = data.detect_fps;
+        snapshot.detection_latency_ms = data.detection_latency_ms;
+      } else {
+        snapshot = data;
+        receivedAt = performance.now();
+      }
+
+      if (data.frame_width > 0 && data.frame_height > 0) {
+        sourceWidth = data.frame_width;
+        sourceHeight = data.frame_height;
+        stage.style.aspectRatio = `${sourceWidth}/${sourceHeight}`;
+      }
+      ui.source.textContent = data.source_type === 'carla' ? 'CARLA' : (data.source_type || '—');
+      ui.fps.textContent = Number(data.detect_fps || 0).toFixed(1) + ' FPS';
+      ui.rawFps.textContent = Number(data.raw_stream_fps || 0).toFixed(1) + ' FPS';
+      ui.count.textContent = String((snapshot.objects || []).length);
+      ui.frame.textContent = data.detection_frame_id ?? '—';
+      ui.latency.textContent = Number.isFinite(data.detection_latency_ms)
+        ? Math.round(data.detection_latency_ms) + ' ms' : '—';
+      ui.raw.textContent = data.source_frame_id ? ` · 原帧 ${data.source_frame_id}` : '';
+      const running = Boolean(data.running);
+      dot.classList.toggle('on', running);
+      ui.live.textContent = running ? '实时检测中' : '检测未启动';
+      empty.style.display = (activeMedia === sourceVideo ? sourceVideo.videoWidth : video.naturalWidth) > 0 ? 'none' : 'grid';
+    } catch (error) {
+      dot.classList.remove('on');
+      ui.live.textContent = '连接后端失败';
+    }
+  }
+
+  setInterval(pollOverlay, 66);
+  pollOverlay();
+  video.addEventListener('load', () => { empty.style.display = 'none'; });
+  video.addEventListener('error', () => { empty.style.display = 'grid'; });
+
+  function draw() {
+    fitCanvas();
+    ctx.setTransform(canvas.width / sourceWidth, 0, 0, canvas.height / sourceHeight, 0, 0);
+    ctx.clearRect(0, 0, sourceWidth, sourceHeight);
+
+    if (snapshot) {
+      const ageAtReceive = Number(snapshot.detection_age_ms ?? 99999);
+      const age = ageAtReceive + Math.max(0, performance.now() - receivedAt);
+      const maxAge = Number(snapshot.max_age_ms || 1800);
+      ui.age.textContent = Number.isFinite(ageAtReceive) ? (age / 1000).toFixed(2) + ' s' : '—';
+      for (const item of (snapshot.objects || [])) {
+          const objectAge = Number(item.detection_age_ms || 0);
+          if (objectAge > maxAge) continue;
+          const box = item.bbox;
+          if (!Array.isArray(box) || box.length < 4) continue;
+
+          const mediaDelta = Number(snapshot.visual_media_time) >= 0 && activeMedia === sourceVideo
+            ? Math.max(0, Math.min(maxAge / 1000, sourceVideo.currentTime - Number(snapshot.visual_media_time)))
+            : Math.min(120, Math.max(0, performance.now() - receivedAt)) / 1000;
+          let dx = Number(item.vx_px_s || 0) * mediaDelta;
+          let dy = Number(item.vy_px_s || 0) * mediaDelta;
+          const shift = Math.hypot(dx, dy);
+          const maxShift = Math.max(sourceWidth, sourceHeight) * 0.12;
+          if (shift > maxShift) {
+            dx *= maxShift / shift;
+            dy *= maxShift / shift;
+          }
+          const x = Number(box[0]) + dx;
+          const y = Number(box[1]) + dy;
+          const width = Number(box[2]) - Number(box[0]);
+          const height = Number(box[3]) - Number(box[1]);
+          if (!(width > 0 && height > 0)) continue;
+
+          const detected = objectAge <= 220;
+          const color = detected ? '#58e5a7' : '#55d9ee';
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = Math.max(2, sourceWidth / 700);
+          ctx.setLineDash(detected ? [] : [sourceWidth / 120, sourceWidth / 180]);
+          ctx.shadowColor = color;
+          ctx.shadowBlur = detected ? 8 : 2;
+          ctx.strokeRect(x, y, width, height);
+          ctx.setLineDash([]);
+
+          const label = `${detected ? '检测' : '跟踪'} ID${item.track_id}  ${Math.round(Number(item.confidence || 0) * 100)}%`;
+          const fontSize = Math.max(15, sourceWidth / 78);
+          const pad = Math.max(6, fontSize * 0.35);
+          ctx.font = `600 ${fontSize}px "Microsoft YaHei", sans-serif`;
+          const labelWidth = ctx.measureText(label).width + pad * 2;
+          const labelY = Math.max(fontSize + 5, y - 5);
+          ctx.fillStyle = detected ? '#0b5c47e8' : '#07576be8';
+          ctx.fillRect(x, labelY - fontSize - pad, labelWidth, fontSize + pad * 1.5);
+          ctx.fillStyle = '#f4fffc';
+          ctx.fillText(label, x + pad, labelY - pad * 0.35);
+          ctx.restore();
+      }
+    }
+    requestAnimationFrame(draw);
+  }
+
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+

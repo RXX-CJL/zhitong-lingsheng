@@ -2,6 +2,22 @@
   <div class="statistics">
     <el-tabs v-model="activeTab" type="card" class="main-tabs">
       <el-tab-pane label="综合统计" name="overview">
+    <el-card shadow="never" class="live-traffic-card">
+      <template #header>
+        <div class="card-header">
+          <span>实时交通状态</span>
+          <el-tag size="small" :type="trafficTagType">{{ trafficStatusLabel }}</el-tag>
+        </div>
+      </template>
+      <div class="live-traffic-summary">
+        <span>来源：{{ trafficState?.source_type || '尚无实时检测' }}</span>
+        <span>采样：{{ trafficState?.observed_at || '—' }}</span>
+        <span>窗口过线：{{ liveFlowTotal }} 辆 / 60 秒</span>
+        <span>当前排队：{{ liveQueueTotalLabel }}</span>
+        <span>停车时间样本：{{ liveStopTimeLabel }}</span>
+      </div>
+      <div class="live-traffic-note">{{ trafficState?.reason || '指标由当前 YOLO 与车辆跟踪帧计算；米制队列长度仅在相机标定有效时提供。' }}</div>
+    </el-card>
     <!-- 日期筛选 -->
     <el-card shadow="hover" class="filter-card">
       <el-form :inline="true">
@@ -74,10 +90,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { getStatisticsOverview, getDailyStats, getTypeDistribution } from '../api'
 import { getTypeName, getStatusName } from '../utils/format'
+import { getRealtimeTrafficState } from '../api'
 import { registerZtTheme, ZT_THEME_NAME } from '../utils/echarts-theme'
 import CollabStats from './CollabStats.vue'
 
@@ -88,6 +105,28 @@ const tableData = ref([])
 const barChartRef = ref(null)
 const pieChartRef = ref(null)
 const areaChartRef = ref(null)
+const trafficState = ref(null)
+let trafficStateTimer = null
+
+const trafficStatusLabel = computed(() => {
+  const status = trafficState.value?.flow_status
+  return status === 'ok' ? '有效' : status === 'degraded' ? '降级' : '不可计算'
+})
+const trafficTagType = computed(() => trafficState.value?.flow_status === 'ok' ? 'success'
+  : trafficState.value?.flow_status === 'degraded' ? 'warning' : 'info')
+const liveFlowTotal = computed(() => (trafficState.value?.flow_counts || [])
+  .reduce((sum, row) => sum + (Number(row.count) || 0), 0))
+const liveQueueTotalLabel = computed(() => {
+  const rows = trafficState.value?.queue_metrics || []
+  return rows.length ? `${rows.reduce((sum, row) => sum + (Number(row.vehicles) || 0), 0)} 辆` : '不可计算'
+})
+const liveStopTimeLabel = computed(() => {
+  const rows = trafficState.value?.stop_time_metrics || []
+  if (!rows.length) return '暂无'
+  const total = rows.reduce((sum, row) => sum + (Number(row.mean_s) || 0) * (Number(row.sample_count) || 0), 0)
+  const count = rows.reduce((sum, row) => sum + (Number(row.sample_count) || 0), 0)
+  return count ? `${(total / count).toFixed(1)} 秒均值` : '暂无'
+})
 
 let barChart = null
 let pieChart = null
@@ -97,7 +136,22 @@ onMounted(async () => {
   await nextTick()
   initCharts()
   await loadData()
+  await loadLiveTrafficState()
+  trafficStateTimer = setInterval(loadLiveTrafficState, 5000)
 })
+
+onUnmounted(() => {
+  if (trafficStateTimer) clearInterval(trafficStateTimer)
+})
+
+async function loadLiveTrafficState() {
+  try {
+    const response = await getRealtimeTrafficState()
+    trafficState.value = response?.data?.data || response?.data || null
+  } catch (error) {
+    trafficState.value = { flow_status: 'uncomputable', reason: '实时交通状态接口不可用' }
+  }
+}
 
 async function loadData() {
   try {
@@ -199,6 +253,24 @@ function initCharts() {
 
 <style scoped lang="scss">
 .statistics {
+  .live-traffic-card {
+    margin-bottom: 20px;
+  }
+
+  .live-traffic-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    color: var(--zt-text, #344054);
+    font-size: 13px;
+  }
+
+  .live-traffic-note {
+    margin-top: 10px;
+    color: var(--zt-text-muted, #667085);
+    font-size: 12px;
+  }
+
   .filter-card {
     margin-bottom: 20px;
   }

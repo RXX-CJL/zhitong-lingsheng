@@ -13,7 +13,7 @@
 """
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
-from fastapi.responses import JSONResponse, StreamingResponse, Response
+from fastapi.responses import JSONResponse, StreamingResponse, Response, FileResponse
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 import asyncio
@@ -21,15 +21,75 @@ import json
 import logging
 import os
 import cv2
+import mimetypes
 
 from image_recognizer import CLASS_CN_MAP
 from violation_rules import VIOLATION_TYPE_CN
 
 from realtime_detector import realtime_detector
+from carla_session import (
+    CarlaSessionBusyError,
+    CarlaSessionError,
+    get_carla_session_coordinator,
+)
 
 logger = logging.getLogger("zhitong_api")
 
 router = APIRouter(prefix="/api/realtime", tags=["realtime"])
+
+
+@router.get("/demo", response_class=FileResponse)
+def smooth_box_demo_page():
+    """低负载演示页：原帧视频与浏览器 Canvas 车辆框分开渲染。"""
+    template = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                            "templates", "smooth_demo.html")
+    if not os.path.isfile(template):
+        raise HTTPException(status_code=404, detail="演示页文件不存在")
+    return FileResponse(template, media_type="text/html; charset=utf-8")
+
+
+@router.get("/demo/overlay")
+def smooth_box_demo_overlay():
+    """当前检测结果与有时限的显示轨迹，只读，不参与任何事件判断。"""
+    return JSONResponse(content={
+        "success": True,
+        "data": realtime_detector.get_demo_overlay_snapshot(),
+    })
+
+
+@router.get("/demo/source")
+def smooth_box_demo_source():
+    """Serve only the currently selected local video file for native-speed playback."""
+    with realtime_detector.lock:
+        path = getattr(realtime_detector, "_source_path", None)
+        is_file = (realtime_detector.source_type == "video"
+                   and bool(getattr(realtime_detector, "_source_is_file", False)))
+    if not is_file or not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="当前数据源不是可直接播放的本地视频文件")
+    media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    return FileResponse(path, media_type=media_type, filename=os.path.basename(path))
+
+
+@router.get("/demo/raw")
+async def smooth_box_demo_raw_stream():
+    """共享编码后的原帧 MJPEG；不调用服务端画框、PIL 中文或标注渲染器。"""
+    async def generate():
+        last_frame_id = -1
+        while True:
+            try:
+                frame_id, jpg_bytes = await asyncio.to_thread(
+                    realtime_detector.get_demo_raw_snapshot
+                )
+                if jpg_bytes and frame_id != last_frame_id:
+                    last_frame_id = frame_id
+                    yield (b'--frame\r\n'
+                           b'Content-Type: image/jpeg\r\n\r\n'
+                           + jpg_bytes + b'\r\n')
+            except Exception as exc:
+                logger.warning("[demo/raw] 生成原帧失败: %s", exc)
+            await asyncio.sleep(0.02)
+
+    return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 class StartDetectionRequest(BaseModel):
     camera_index: Optional[int] = 0
@@ -112,6 +172,16 @@ def get_status():
     # get_status() 内部 with self.lock，同步阻塞，放线程池执行
     status = realtime_detector.get_status()
     return JSONResponse(content={"success": True, "data": status})
+
+@router.get("/traffic/state")
+def get_traffic_state():
+    """读取由当前 YOLO/VehicleTracker 帧生成的交通状态快照。"""
+    from traffic.live_state import LiveTrafficState
+
+    with realtime_detector.lock:
+        state = getattr(realtime_detector, "_live_traffic_state", None)
+        snapshot = state.snapshot() if state is not None else LiveTrafficState().snapshot()
+    return JSONResponse(content={"success": True, "data": snapshot})
 
 @router.get("/snapshot")
 def get_snapshot():
@@ -274,24 +344,37 @@ async def video_stream():
         return buf.tobytes() if ok else b''
 
     async def generate():
+        # ★★2026-11-19：MJPEG 生成器只负责"发"，不负责"画"。
+        #   渲染已经搬进 realtime_detector 的显示线程（画一次、编码一次、发布
+        #   bytes）。这里每个客户端只做一次 O(1) 的取引用，按 seq 去重。
+        #   实测对比：改之前 6 秒 60 帧（10fps，且画框与采集抢 self.lock）；
+        #   改之后显示帧率由渲染线程决定，开几个客户端都不额外花 CPU。
+        last_seq = -1
+        fallback = b''
+        fallback_ts = 0.0
         while True:
             try:
-                # ★2026-11-18：改用帧级缓存的 JPEG。
-                #   原先每个客户端、每一轮都调 get_annotated_frame 重画一次框、
-                #   再各自 imencode；画框持 self.lock，直接和检测线程抢锁。
-                #   实测端到端只有 2.43 fps，而四个模型本身只要 67ms —— 瓶颈就在这。
-                #   现在同一帧只画一次、编码一次，所有客户端共用。
-                jpg_bytes = await asyncio.to_thread(realtime_detector.get_annotated_jpeg, 80)
-                if not jpg_bytes:
-                    jpg_bytes = _fallback_diagnostic(
-                        'DETECTOR RETURNED NONE',
-                        'current_frame is None.\n'
-                        'Please POST /api/realtime/start with camera_index.\n'
-                        'If you are on /realtime page, use "开始检测" button instead.'
-                    )
+                seq, jpg_bytes = realtime_detector.get_display_snapshot()
                 if jpg_bytes:
-                    yield (b'--frame\r\n'
-                           b'Content-Type: image/jpeg\r\n\r\n' + jpg_bytes + b'\r\n')
+                    if seq != last_seq:
+                        last_seq = seq
+                        yield (b'--frame\r\n'
+                               b'Content-Type: image/jpeg\r\n\r\n' + jpg_bytes + b'\r\n')
+                else:
+                    # 渲染线程还没产出第一帧（刚启动）：给一张缓存的诊断帧，
+                    # 最多每 2 秒重编一次，别让每个客户端每轮都去渲染。
+                    now = datetime.now().timestamp()
+                    if not fallback or now - fallback_ts > 2.0:
+                        fallback = _fallback_diagnostic(
+                            'DETECTOR RETURNED NONE',
+                            'current_frame is None.\n'
+                            'Please POST /api/realtime/start with camera_index.\n'
+                            'If you are on /realtime page, use "开始检测" button instead.'
+                        )
+                        fallback_ts = now
+                    if fallback:
+                        yield (b'--frame\r\n'
+                               b'Content-Type: image/jpeg\r\n\r\n' + fallback + b'\r\n')
             except Exception as e:
                 logger.warning(f"[stream] 生成帧异常，输出诊断帧: {e}")
                 jpg_bytes = _fallback_diagnostic(
@@ -302,7 +385,8 @@ async def video_stream():
                 if jpg_bytes:
                     yield (b'--frame\r\n'
                            b'Content-Type: image/jpeg\r\n\r\n' + jpg_bytes + b'\r\n')
-            await asyncio.sleep(0.05)
+            # 30ms：比渲染节拍(50ms)密，保证新帧 30ms 内发出去；按 seq 去重所以不会重发
+            await asyncio.sleep(0.03)
 
     return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
 
@@ -1241,22 +1325,12 @@ def ptz_home():
 # M17: CARLA 仿真数据源接口
 # ==================================================================
 
-_carla_source_instance = None
+_carla_session_coordinator = get_carla_session_coordinator()
 
 
 def _get_carla_source():
-    """懒加载全局 CarlaSource 实例"""
-    global _carla_source_instance
-    if _carla_source_instance is not None:
-        return _carla_source_instance
-    try:
-        from carla_source import CarlaSource
-        _carla_source_instance = CarlaSource()
-        return _carla_source_instance
-    except Exception as e:
-        logger.warning(f"[carla] CarlaSource 加载失败: {e}")
-        return None
-
+    """Return the sole CARLA source owned by the session coordinator."""
+    return _carla_session_coordinator.get_source()
 
 class SourceSwitchRequest(BaseModel):
     """数据源切换请求"""
@@ -1279,7 +1353,26 @@ class CarlaSceneRequest(BaseModel):
 
 @router.post("/source")
 def switch_source(request: SourceSwitchRequest):
-    """M17: 切换实时检测数据源（camera/video/carla）"""
+    """切换实时检测数据源；运行期间禁止替换正在使用的采集源。"""
+    if realtime_detector.running:
+        return JSONResponse(
+            content={
+                "success": False,
+                "message": "检测运行中不能切换数据源，请先停止检测",
+            },
+            status_code=409,
+        )
+    if getattr(realtime_detector, "_pending_event_evidence", None):
+        return JSONResponse(
+            content={"success": False, "message": "上一轮事件证据仍在保存，请稍后切换数据源"},
+            status_code=409,
+        )
+    thread = getattr(realtime_detector, "_detection_thread", None)
+    if thread is not None and thread.is_alive():
+        return JSONResponse(
+            content={"success": False, "message": "检测循环正在退出，请稍后切换数据源"},
+            status_code=409,
+        )
     try:
         ok = realtime_detector.set_source(
             source_type=request.source_type,
@@ -1298,42 +1391,81 @@ def switch_source(request: SourceSwitchRequest):
             "message": "realtime_detector 暂不支持数据源切换接口 set_source",
             "hint": "请检查 realtime_detector.py 是否已集成 M17 source_type 字段",
         }, status_code=501)
+    except CarlaSessionBusyError as exc:
+        return JSONResponse(
+            content={"success": False, "message": str(exc)},
+            status_code=409,
+        )
+    except CarlaSessionError as exc:
+        return JSONResponse(
+            content={"success": False, "message": str(exc)},
+            status_code=503,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"切换数据源失败: {str(e)}")
 
 
 @router.get("/carla/status")
 def carla_status():
-    """M17: 获取 CARLA 连接状态、actor 数量、当前地图"""
+    """获取 CARLA 连接与统一会话状态。"""
     src = _get_carla_source()
-    if src is None:
-        return JSONResponse(content={
-            "success": False,
-            "connected": False,
-            "message": "CarlaSource 不可用（carla 模块未安装或加载失败）",
-        })
+    session = _carla_session_coordinator.status()
     connected = src.is_connected()
     return JSONResponse(content={
         "success": True,
         "connected": connected,
         "controller_type": type(src).__name__,
-        "message": "CARLA 已连接" if connected else "CARLA 未连接，请先调用 /carla/connect",
+        "message": "CARLA 已连接" if connected else "CARLA 未连接",
+        **session,
     })
 
 
 @router.post("/carla/connect")
 def carla_connect():
-    """M17: 连接 CARLA 服务器（localhost:2000）"""
-    src = _get_carla_source()
-    if src is None:
-        return JSONResponse(content={"success": False, "message": "CarlaSource 不可用"}, status_code=500)
-    ok = src.connect(host="127.0.0.1", port=2000)
+    """连接 CARLA，并取得该 world 的跨进程独占租约。"""
+    try:
+        src = _carla_session_coordinator.connect(
+            host="127.0.0.1", port=2000
+        )
+    except CarlaSessionBusyError as exc:
+        return JSONResponse(
+            content={"success": False, "connected": False, "message": str(exc)},
+            status_code=409,
+        )
+    except CarlaSessionError as exc:
+        return JSONResponse(
+            content={"success": False, "connected": False, "message": str(exc)},
+            status_code=503,
+        )
     return JSONResponse(content={
-        "success": ok,
+        "success": True,
         "connected": src.is_connected(),
-        "message": "CARLA 连接成功" if ok else "CARLA 连接失败，请确认 CarlaUE4.exe 已启动",
+        "session": _carla_session_coordinator.status(),
+        "message": "CARLA 连接成功",
     })
-
+@router.post("/carla/disconnect")
+def carla_disconnect():
+    """断开本协调器拥有的 CARLA 会话；先停止感知，再执行清理。"""
+    try:
+        _carla_session_coordinator.disconnect()
+        realtime_detector.carla_source = None
+        realtime_detector._last_carla_processed_frame = None
+    except CarlaSessionBusyError as exc:
+        return JSONResponse(
+            content={"success": False, "message": str(exc)},
+            status_code=409,
+        )
+    except CarlaSessionError as exc:
+        return JSONResponse(
+            content={"success": False, "message": str(exc)},
+            status_code=503,
+        )
+    return JSONResponse(content={
+        "success": True,
+        "connected": False,
+        "session": _carla_session_coordinator.status(),
+        "message": "CARLA 会话已断开；本实例登记的传感器和 Actor 已清理",
+    })
 
 @router.post("/carla/spawn")
 def carla_spawn(request: CarlaSpawnRequest):

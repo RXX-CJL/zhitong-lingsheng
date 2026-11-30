@@ -1,5 +1,13 @@
 <template>
   <div class="event-detail" v-if="detail">
+    <header class="event-detail-head">
+      <div>
+        <span class="detail-workspace-kicker">事件处置工作区 <i></i> 证据审查</span>
+        <h1>交通事件详情</h1>
+        <p>事件编号 {{ detail.event_id }} · 记录时间 {{ formatDate(detail.created_at) || '—' }}</p>
+      </div>
+      <el-button @click="router.push('/events')">返回事件中心</el-button>
+    </header>
     <!-- 顶部摘要横幅 -->
     <el-alert
       :type="bannerType"
@@ -346,6 +354,19 @@
               {{ aiConfidenceText }}
             </el-descriptions-item>
           </el-descriptions>
+
+          <!-- ★ T3（2026-11-08）：在地面米制坐标上复核这次判罚。
+               跳转带 event_id，孪生页读 route.query.event_id 直接定位，
+               不需要新增状态管理（见 Twin2D.vue 的 loadByRouteEvent）。 -->
+          <div class="twin-entry">
+            <el-button type="primary" plain size="small" @click="goTwin">
+              <el-icon style="margin-right:4px"><Position /></el-icon>
+              在地面坐标上查看
+            </el-button>
+            <span class="twin-entry-hint">
+              把本事件车辆的检测框反投影到路口地面米制坐标，逐帧回放（15m 内精度约 5cm/像素）
+            </span>
+          </div>
         </el-card>
 
         <!-- 场景上下文 -->
@@ -512,6 +533,14 @@
             </div>
           </template>
 
+          <el-alert
+            v-if="!['ai_reviewed', 'manual_review', 'confirmed', 'rejected'].includes(detail.state)"
+            type="info"
+            :closable="false"
+            show-icon
+            class="review-state-hint"
+            title="当前事件尚未完成自动研判，进入研判完成或待人工复核状态后才可提交结论。"
+          />
           <el-form :model="reviewForm" label-width="80px">
             <el-form-item label="复核人">
               <el-input v-model="reviewForm.reviewer" placeholder="如 commander" clearable />
@@ -528,7 +557,7 @@
               <el-button
                 type="success"
                 :loading="reviewing"
-                :disabled="detail.state === 'confirmed'"
+                :disabled="reviewing || !['ai_reviewed', 'manual_review'].includes(detail.state)"
                 @click="handleReview(true)"
               >
                 <el-icon><Check /></el-icon> 确认违法
@@ -536,7 +565,7 @@
               <el-button
                 type="danger"
                 :loading="reviewing"
-                :disabled="detail.state === 'rejected'"
+                :disabled="reviewing || !['ai_reviewed', 'manual_review'].includes(detail.state)"
                 @click="handleReview(false)"
               >
                 <el-icon><Close /></el-icon> 排除事件
@@ -589,7 +618,8 @@ import {
   Close,
   Loading,
   Picture,
-  SetUp
+  SetUp,
+  Position
 } from '@element-plus/icons-vue'
 
 // 内联中文映射（车辆类型 / 方向 / 违规兜底），避免修改 utils/format.js
@@ -614,6 +644,16 @@ const DIRECTION_CN = {
 
 const route = useRoute()
 const router = useRouter()
+
+// T3：跳到孪生页，带上 event_id 直接定位该事件
+function goTwin() {
+  const eid = detail.value?.event_id
+  if (!eid) {
+    ElMessage.warning('事件 ID 尚未加载')
+    return
+  }
+  router.push({ path: '/twin', query: { event_id: eid } })
+}
 
 const loading = ref(true)
 const loadingFrames = ref(false)
@@ -1146,6 +1186,14 @@ const bannerType = computed(() => {
 })
 
 // 证据链时间线（从 state_history 构建）
+function formatSourceOffset(value) {
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds) || seconds < 0) return ''
+  const minutes = Math.floor(seconds / 60)
+  const remainder = (seconds % 60).toFixed(2).padStart(5, '0')
+  return `${minutes}:${remainder}`
+}
+
 const evidenceTimeline = computed(() => {
   const events = []
 
@@ -1180,12 +1228,15 @@ const evidenceTimeline = computed(() => {
         description: '系统自动创建事件记录'
       })
     }
-    if (detail.value?.trigger_time && formatDate(detail.value.trigger_time) !== formatDate(detail.value.created_at)) {
+    const rawTriggerTime = detail.value?.trigger_time
+    if (rawTriggerTime !== null && rawTriggerTime !== undefined && rawTriggerTime !== '') {
+      const isVideoOffset = typeof rawTriggerTime === 'number' || (typeof rawTriggerTime === 'string' && rawTriggerTime.trim() !== '' && Number.isFinite(Number(rawTriggerTime)))
+      const sourceOffset = isVideoOffset ? formatSourceOffset(rawTriggerTime) : ''
       events.push({
-        time: formatDate(detail.value.trigger_time),
+        time: isVideoOffset ? (formatDate(detail.value.created_at) || '-') : (formatDate(rawTriggerTime) || formatDate(detail.value.created_at) || '-'),
         type: 'warning',
         action: '事件触发',
-        description: '规则引擎判定满足触发条件'
+        description: sourceOffset ? `源视频内触发位置：${sourceOffset}` : '规则引擎判定满足触发条件'
       })
     }
   }
@@ -1449,6 +1500,34 @@ async function handleReview(confirmed) {
 </script>
 
 <style scoped lang="scss">
+/* T3：孪生入口 */
+.twin-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #e4e7ed;
+  flex-wrap: wrap;
+}
+.twin-entry-hint {
+  font-size: 12px;
+  color: #8492a6;
+  line-height: 1.5;
+}
+.event-detail-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #dfe5ec;
+}
+.event-detail-head h1 { margin: 0; color: #1f2d3d; font-size: 24px; line-height: 1.3; font-weight: 700; letter-spacing: -.025em; }
+.event-detail-head p { margin: 6px 0 0; color: #758294; font-size: 12px; font-family: 'Consolas', 'Microsoft YaHei', monospace; overflow-wrap: anywhere; }
+@media (max-width: 680px) { .event-detail-head { align-items: flex-start; flex-direction: column; } }
+
 .event-detail {
   .state-banner {
     margin-bottom: 20px;
@@ -2067,4 +2146,228 @@ async function handleReview(confirmed) {
 .loading .el-icon {
   font-size: 32px;
 }
+
+/* 指挥中心式事件研判层级：先看状态，再看证据，最后执行人工复核 */
+.review-state-hint { margin-bottom: 14px; }
+.event-detail {
+  .state-banner {
+    border: 1px solid var(--zt-border);
+    border-left: 4px solid var(--zt-primary);
+    border-radius: 12px;
+    box-shadow: var(--zt-shadow-xs);
+    padding: 3px 4px;
+  }
+
+  :deep(.el-card) {
+    border-radius: 12px;
+    box-shadow: 0 2px 8px rgba(16, 24, 40, .045);
+  }
+
+  :deep(.el-card__header) {
+    min-height: 54px;
+    background: linear-gradient(180deg, #fff, #fbfcfe);
+  }
+
+  .video-card :deep(.el-card__body) {
+    padding: 14px;
+  }
+
+  .ai-result-card {
+    border-color: rgba(217, 119, 6, .28);
+    background: linear-gradient(145deg, #fffdf8, #fff);
+  }
+
+  .review-card {
+    border-color: rgba(29, 78, 216, .22);
+    box-shadow: 0 5px 18px rgba(29, 78, 216, .055);
+  }
+
+  .ai-status-grid {
+    gap: 10px;
+  }
+
+  .ai-status-item {
+    border: 1px solid #edf0f4;
+    border-radius: 9px;
+    background: #fff;
+  }
+}
+
+@media (max-width: 1100px) {
+  .event-detail :deep(.el-row) {
+    margin-right: 0 !important;
+    margin-left: 0 !important;
+  }
+
+  .event-detail :deep(.el-col) {
+    width: 100%;
+    max-width: 100%;
+    flex: 0 0 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .event-detail .video-card .video-container {
+    min-height: 210px;
+  }
+
+  .event-detail .state-banner .banner-sub {
+    font-size: 11px;
+  }
+}
+
+/* EVIDENCE REVIEW WORKSPACE — establish a clear evidence → interpretation → decision hierarchy */
+.event-detail {
+  color: #1d2b3d;
+}
+.event-detail .state-banner {
+  position: relative;
+  overflow: hidden;
+  margin-bottom: 16px;
+  background: linear-gradient(112deg, #f7faff 0%, #ffffff 64%, #f7f9fd 100%);
+}
+.event-detail .state-banner :deep(.el-alert__content) {
+  width: 100%;
+}
+.event-detail .banner-title {
+  gap: 7px;
+}
+.event-detail .banner-title > strong {
+  font-size: 17px;
+  letter-spacing: -.02em;
+  color: #18283d;
+}
+.event-detail .banner-sub {
+  color: #64748b;
+  gap: 7px;
+}
+.event-detail :deep(.el-row) {
+  align-items: flex-start;
+}
+.event-detail :deep(.el-col) {
+  min-width: 0;
+}
+.event-detail :deep(.el-card) {
+  border: 1px solid #e1e8f0;
+  border-radius: 13px;
+  overflow: hidden;
+  box-shadow: 0 3px 14px rgba(20, 40, 70, .045);
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.event-detail :deep(.el-card:hover) {
+  border-color: #cbd8e7;
+  box-shadow: 0 8px 24px rgba(20, 40, 70, .075);
+}
+.event-detail :deep(.el-card__header) {
+  padding: 13px 16px;
+  border-bottom: 1px solid #edf1f6;
+  background: linear-gradient(180deg, #fff 0%, #f9fbfd 100%);
+}
+.event-detail :deep(.el-card__body) {
+  padding: 16px;
+}
+.event-detail .video-card .video-container {
+  min-height: 390px;
+  border-radius: 9px;
+  background: radial-gradient(ellipse at center, #1d2b3d 0%, #080e17 82%);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
+}
+.event-detail .video-card .event-video {
+  max-height: 560px;
+}
+.event-detail .video-header-actions {
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.event-detail .key-frames-gallery {
+  margin-top: 18px;
+  padding-top: 16px;
+}
+.event-detail .gallery-header {
+  color: #26364a;
+}
+.event-detail .gallery-item {
+  border-color: #e2e9f1;
+  border-radius: 9px;
+  background: #f8fafc;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.event-detail .gallery-item:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 7px 16px rgba(20, 40, 70, .1);
+}
+.event-detail .frame-meta {
+  color: #34445a;
+  font-weight: 650;
+}
+.event-detail .frame-path {
+  color: #8290a3;
+}
+.event-detail .ai-result-card {
+  border-color: #e8ddc8;
+  background: linear-gradient(145deg, #fffdf8 0%, #fff 72%);
+}
+.event-detail .ai-result-card :deep(.el-card__header) {
+  background: linear-gradient(100deg, #fffaf0, #fff);
+}
+.event-detail .ai-status-item {
+  min-height: 76px;
+  padding: 11px 12px;
+  border-radius: 9px;
+  background: #f8fafc;
+}
+.event-detail .ai-status-item .as-label {
+  color: #77869a;
+  font-size: 11px;
+  letter-spacing: .04em;
+}
+.event-detail .ai-status-item .as-value {
+  color: #24364b;
+  font-size: 15px;
+}
+.event-detail .review-card {
+  border-color: #cbdcf0;
+  background: linear-gradient(145deg, #f8fbff 0%, #fff 75%);
+}
+.event-detail .review-card :deep(.el-card__header) {
+  background: #f5f9ff;
+}
+.event-detail .review-card :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
+}
+.event-detail .timeline-card :deep(.el-card__body) {
+  padding: 18px 20px 8px;
+}
+.event-detail .timeline-content .timeline-action {
+  color: #2b3d53;
+  font-weight: 650;
+}
+.event-detail .timeline-content .timeline-desc {
+  color: #77869a;
+}
+.event-detail .twin-entry {
+  padding: 12px 0 0;
+  border-top-color: #e7edf4;
+}
+@media (max-width: 1100px) {
+  .event-detail .video-card .video-container { min-height: 280px; }
+  .event-detail .ai-status-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .event-detail :deep(.el-card),
+  .event-detail .gallery-item { transition: none !important; }
+}
+
+/* Evidence review workspace */
+.event-detail-head { position:relative; display:flex; align-items:center; justify-content:space-between; gap:18px; min-height:116px; margin-bottom:18px; padding:22px 26px; overflow:hidden; border:1px solid #203b59; border-radius:15px; color:#fff; background:linear-gradient(112deg,#142940,#203d5e 72%,#2b4d72); box-shadow:0 9px 22px rgba(20,43,69,.1); }
+.event-detail-head h1 { color:#fff; font-size:23px; letter-spacing:-.03em; }
+.event-detail-head p { color:#b9cbe0; font-size:11px; }
+.detail-workspace-kicker { display:flex; align-items:center; gap:8px; margin-bottom:7px; color:#a9c1dc; font-size:10px; font-weight:750; letter-spacing:.08em; }
+.detail-workspace-kicker i { width:4px; height:4px; border-radius:50%; background:#8bb8e7; }
+.event-detail :deep(.el-card) { border-radius:13px; border-color:#e0e7ef; box-shadow:0 4px 14px rgba(26,47,73,.035); }
+.event-detail .video-card :deep(.el-card__header) { background:#f7f9fc; }
+.event-detail .video-container { border-radius:8px; background:#0b1523; }
+.event-detail .event-video { background:#080f18; }
+.event-detail .state-banner { border-radius:11px; }
+@media (max-width:800px) { .event-detail-head { align-items:flex-start; flex-direction:column; } }
 </style>

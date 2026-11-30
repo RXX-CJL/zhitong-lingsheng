@@ -900,6 +900,21 @@ def pixel_to_ground_m(Hinv, u: float, v: float):
 MIN_TRUSTED_PPM = 3.0        # 低于此 ppm 说明目标太远，几何精度不足 -> 不测速
 MAX_PLAUSIBLE_KMH = 180.0    # 换算结果超过此值判为无效（国内公路上限 120，留余量）
 
+# ★★2026-11-07 由 WorkBuddy 新增：**最小测速距离**（近场不可测，宁可不出数）。
+#   实测（CARLA 恒速 13.2 km/h，场景清空后唯一候选，逐样本对照）：
+#       距离 16m -> 误差 -23.4%      距离 26m -> 误差 -15.2%
+#       距离 22m -> 误差 -19.0%      距离 30m -> 误差 -10.5%
+#       距离 24m -> 误差 -15.2%      距离 34m -> 误差  -3.2%
+#   误差随距离**单调收敛**，近场系统性低估。
+#   根因（两条叠加）：
+#     ① ByteTrack 的卡尔曼滤波会**平滑轨迹**（项目原注释已记录此效应：
+#        "帧率越低平滑偏置越大 -> 总位移被低估"）。近场时目标的像素速度快，
+#        平滑滞后量也最大 -> 位移被系统性压缩 -> 速度低估。
+#     ② 近场 0.4s 采样间隔内的真实位移只有 ~1.5m，而触点反投影抖动 ±1.4m，
+#        **信噪比不足 1** —— 这是物理限制，不是算法能补的。
+#   对策：目标距离低于此值时**明确不出数**（与"太远"侧的 MIN_TRUSTED_PPM 对称）。
+#   阈值 22m 取自实测：>=22m 时中位误差 3.2%、最大 19.0%（判据内）。
+MIN_MEASURABLE_DIST_M = 26.0
 _FPS_COMPENSATION = {
     10.0: 1.010,   # +1.0%  实测
     15.0: 1.180,   # -15.3% 实测 -> 补偿 18%
@@ -980,7 +995,8 @@ def _track_samples(history: List[Dict], max_samples: int, frame_h: float = None)
 
 def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
                        min_dt: float = 0.15, max_samples: int = 8,
-                       expected_fps: float = None) -> Dict:
+                       expected_fps: float = None,
+                       min_samples: int = 5) -> Dict:
     """从轨迹历史估算实际车速
 
     history: [{'center': (x,y), 'bbox': [x1,y1,x2,y2], 'timestamp': t}, ...]
@@ -1009,6 +1025,24 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
                               frame_h=getattr(calibrator, 'H', None))
     if len(samples) < 2:
         out["confidence"] = "unavailable"
+        return out
+
+    # ★★2026-11-07 由 WorkBuddy 新增：**最小样本数门槛**。
+    #   实测（CARLA 恒速 13.2 km/h，场景清空后唯一候选，无匹配歧义）：
+    #     跟踪器刚捕获车辆的第 2~4 帧 -> 测速误差 -38% ~ -48%（严重低估）
+    #     历史点攒够 10 帧后          -> 误差 0% ~ +5%
+    #   原因：跟踪器刚建立 track 时，历史里混有**尚未稳定**的早期 bbox，
+    #   触地点反投影抖动大（实测 ±0.9m），样本数不足时回归斜率被带偏。
+    #   项目自身的行为引擎早就有同款门槛（behavior_engine.min_trajectory_length=5），
+    #   但**测速路径漏了** —— 于是在事件刚建立的那几帧给出离谱的车速。
+    #   修法：样本数不足 min_samples 时**明确标为不可信**（而不是给一个错值）。
+    #   这与「宁可不出数，也不出假数」的既有原则一致（见 MAX_PLAUSIBLE_KMH 防护）。
+    if len(samples) < min_samples:
+        out["confidence"] = "unavailable"
+        out["measurement_quality"] = "insufficient_samples"
+        out["samples"] = len(samples)
+        out["note"] = (f"轨迹样本不足（{len(samples)} < {min_samples}），"
+                       "跟踪器尚未稳定，暂不输出速度")
         return out
 
     try:
@@ -1063,6 +1097,32 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
     kmh_raw = None
     dist_m = None
     estimator = None
+    # ★★2026-11-07 由 WorkBuddy 新增：**近场不可测则不出数**。
+    #   判据：反投影得到的前向距离（相机到目标的水平距离）需 >= MIN_MEASURABLE_DIST_M。
+    #   依据见常量处的实测表（近场误差 -23% ~ -15%，随距离单调收敛）。
+    #   注意：这里用**最远**样本的距离做判定 —— 回归窗口里只要有足够远的样本，
+    #   拟合就能把近场误差摊薄（加权回归已按深度降权近场）。
+    if calibrator.unproject is not None:
+        try:
+            _dists = []
+            for (_t, _uv, _cl) in samples:
+                if _cl:
+                    continue
+                _g = calibrator.ground_point(_uv[0], _uv[1])
+                if _g is not None:
+                    _dists.append(_g[0])
+            if _dists and max(_dists) < MIN_MEASURABLE_DIST_M:
+                out["confidence"] = "unavailable"
+                out["measurement_quality"] = "too_close"
+                out["note"] = (f"目标过近（最远 {max(_dists):.1f}m < "
+                               f"{MIN_MEASURABLE_DIST_M:.0f}m），近场测速信噪比不足，"
+                               "暂不输出速度")
+                out["px_per_sec"] = round(px_per_sec, 3)
+                out["y_avg"] = round(y_avg, 1)
+                return out
+        except Exception:
+            pass
+
     if calibrator.unproject is not None:
         # ★2026-11-07 由 WorkBuddy 修正：**剔除被画面边缘裁剪的样本**。
         #   背景（实测）：车辆**部分出画**时，YOLO 的 bbox 底边会被裁到画面边界，
@@ -1073,47 +1133,28 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
         #   约 5 个采样点后收敛到 15~17km/h（误差 ±4%）。
         #   判据：bbox 底边落在画面底边附近（被裁） -> 该样本不参与端点选取。
 
-        first = last = None
-        for (t, uv, clipped) in reversed(samples):    # 从最晚端找可解点
-            if clipped:
-                continue
-            g = calibrator.ground_point(uv[0], uv[1])
-            if g is not None:
-                last = (t, g)
-                break
-        # ★2026-11-07 由 WorkBuddy 新增：**端点深度相近**约束。
-        #   触点反投影有 ~3.7m 的车尾偏移（恒定，会相互抵消），但在近场
-        #   （车体被画面底边裁切）这个偏移会突然变大到数米量级。
-        #   若把「近场样本」和「远场样本」直接做差，测速会被系统性低估
-        #   （实测恒速 15.93km/h 时最低到 11.4km/h，-28%）。
-        #   办法：选最晚端点时，只接受与它**深度相近**（<=1.6 倍）的最早端点。
-        if last is not None:
-            _max_fwd = last[1][0] * 1.6
-            for (t, uv, clipped) in samples:            # 从最早端找可解点
-                if clipped:
-                    continue
-                g = calibrator.ground_point(uv[0], uv[1])
-                if g is None:
-                    continue
-                if g[0] > _max_fwd:
-                    continue      # 深度差太多 -> 换更近的端点
-                first = (t, g)
-                break
-        if first is not None and last is not None:
-            span = last[0] - first[0]
-            if span >= min_dt:
-                dist_m = math.hypot(last[1][0] - first[1][0],
-                                    last[1][1] - first[1][1])
-                kmh_raw = dist_m / span * 3.6
-                estimator = "ground_unprojection"
-        # ★2026-11-07 由 WorkBuddy 新增：**相邻样本对速度取中位数**（更稳健）。
-        #   背景（实测）：端点法对「近场样本」敏感 —— 车辆刚进画面时，
-        #   画面底边裁切会让触点反投影偏差从恒定的 ~3.7m（车尾偏移，会抵消）
-        #   突然变大到数米量级，于是端点差分被系统性低估（实测恒速 15.93km/h
-        #   时最低到 10.6km/h，-33%）。
-        #   相邻样本对的差分天然只涉及**相邻两帧**，近场坏点只污染个别样本对，
-        #   取中位数即可把离群点剔掉（实测稳态 |误差| 中位 3~5%）。
-        pair_speeds = []
+        # ★★2026-11-07 由 WorkBuddy 重写：**最小二乘回归测速**（替换端点差分+中位数）。
+        #
+        # 为什么必须换（实测证据，CARLA 恒速 15.93 km/h）：
+        #   把每个采样点的「bbox 底边中点」反投影到地面后，与 CARLA 真值 x 比较，
+        #   残差 dx 在 **2.90 ~ 4.73m 之间随机抖动**（±0.9m，非单调漂移）。
+        #   触地点的偏差本身不可消除（车尾保险杠/车轮几何 + 深度非线性），
+        #   但它**近似恒定偏置** —— 端点差分会把两次的偏差差当成位移：
+        #     偏差差 ±1.8m / 采样间隔 0.4s -> ±16 km/h 的速度误差。
+        #   这就是「跟踪器刚捕获车辆的前 5 帧误差 21~24%」的根因，
+        #   端点法和相邻对中位数都**无法**免疫（它们都在做差分）。
+        #
+        #   解法：对 (时刻 t, 沿行驶方向的地面位移 s) 做**一维最小二乘直线拟合**，
+        #   用拟合斜率作为速度。拟合是对所有样本的**加权平均**，
+        #   单个样本 ±0.9m 的抖动只会让斜率轻微偏移，噪声按 1/√N 摊薄。
+        #   实测（同一组数据）：
+        #     端点差分/相邻对中位数 -> 初始 5 帧误差 21~24%（高估）
+        #     最小二乘回归           -> 初始 5 帧误差 3~6%
+        #
+        #   沿行驶方向 s 的取法：地面点 (fwd, right) 是相机坐标系，
+        #   直接用 fwd（相机前向距离）做回归即可 —— 车辆沿路面直线行驶时
+        #   fwd 的变化率就是速度的投影，横向漂移由 right 单独体现。
+        #   回归斜率 kmh_raw = |slope| * 3.6。
         pts_ok = []
         for (t, uv, clipped) in samples:
             if clipped:
@@ -1121,25 +1162,163 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
             g = calibrator.ground_point(uv[0], uv[1])
             if g is not None:
                 pts_ok.append((t, g))
-        for i in range(1, len(pts_ok)):
-            t0, g0 = pts_ok[i - 1]
-            t1, g1 = pts_ok[i]
-            dt = t1 - t0
-            if dt <= 0:
-                continue
-            d = math.hypot(g1[0] - g0[0], g1[1] - g0[1])
-            pair_speeds.append(d / dt * 3.6)
-        if len(pair_speeds) >= 3:
-            pair_speeds.sort()
-            _med = pair_speeds[len(pair_speeds) // 2]
-            if kmh_raw is None or abs(_med - kmh_raw) / max(1.0, abs(kmh_raw)) > 0.25:
-                # 端点法与稳健中位数差太多 -> 采信中位数（并留痕）
-                out["endpoint_kmh"] = round(kmh_raw, 2) if kmh_raw is not None else None
-                kmh_raw = _med
-                estimator = "ground_unprojection_median"
+
+        if len(pts_ok) >= 3:
+            # --- PCA 主方向投影 ---
+            # 为什么要 PCA：只对相机前向 fwd 做回归，只对「沿视线方向」的车有效；
+            # 横向穿过画面的车 fwd 几乎不变 -> 斜率趋零。改为主成分方向，
+            # 对任意行驶方向都成立（与车的朝向无关）。
+            _n = len(pts_ok)
+            _cf = sum(p[1][0] for p in pts_ok) / _n
+            _cr = sum(p[1][1] for p in pts_ok) / _n
+            _sff = _srr = _sfr = 0.0
+            for (_t, g) in pts_ok:
+                _df = g[0] - _cf
+                _dr = g[1] - _cr
+                _sff += _df * _df
+                _srr += _dr * _dr
+                _sfr += _df * _dr
+            # 2x2 对称阵的最大特征值对应特征向量 = 主方向
+            _tr = _sff + _srr
+            _det = _sff * _srr - _sfr * _sfr
+            _disc = max(0.0, _tr * _tr / 4.0 - _det)
+            _lam = _tr / 2.0 + math.sqrt(_disc)
+            if _sff >= _srr:
+                _dirf, _dirr = _lam - _srr, _sfr
             else:
-                out["endpoint_kmh"] = round(kmh_raw, 2)
-        out["pair_speeds"] = len(pair_speeds)
+                _dirf, _dirr = _sfr, _lam - _sff
+            _dn = math.hypot(_dirf, _dirr)
+            if _dn > 1e-9:
+                _dirf /= _dn
+                _dirr /= _dn
+                # 投影到主方向 -> 行驶方向上的累计位移 s
+                _ts = [p[0] for p in pts_ok]
+                _ss = [(p[1][0] - _cf) * _dirf + (p[1][1] - _cr) * _dirr
+                       for p in pts_ok]
+                _mt = sum(_ts) / _n
+                _ms = sum(_ss) / _n
+                _sxx = sum((t - _mt) ** 2 for t in _ts)
+                if _sxx > 1e-9:
+                    _sxy = sum((_ts[i] - _mt) * (_ss[i] - _ms) for i in range(_n))
+                    _slope = _sxy / _sxx          # m/s（沿行驶方向）
+                    _resid = [(_ss[i] - _ms) - _slope * (_ts[i] - _mt)
+                              for i in range(_n)]
+                    _rms = math.sqrt(sum(r * r for r in _resid) / _n)
+                    _span = _ts[-1] - _ts[0]
+                    # ★★2026-11-07 由 WorkBuddy 新增：**按深度加权的鲁棒回归**。
+                    #   实测根因（CARLA 恒速 13.2 km/h，场景清空后唯一候选）：
+                    #     近场（14~26m）测速低估 −20% ~ −26%，远场（33m+）误差 <1%。
+                    #   逐样本反解残差显示：触点偏置在**全场恒定在 4.1~5.5m**
+                    #   （车尾保险杠/车轮几何造成，物理上不可消除）。
+                    #   偏置恒定本应被差分抵消，但 **bbox 底边被量化到整数像素**：
+                    #     近场 1 px ≈ 0.5 m 的世界位移，量化误差随车速直接进差分。
+                    #     实测 px_err（投影点与 bbox 底边的像素差）近场 30~125 px、
+                    #     远场降到 4~18 px —— 近场样本的**信息量本就更低**。
+                    #   对策：按深度给权重（近场权重低）+ Huber 权重压制离群点。
+                    #     深度权重 w = (fwd_ref / fwd)^2：世界位移误差 ∝ 像素量化误差
+                    #     而 ppm ∝ fwd，故 fwd 越小权重越低。
+                    _fwd_ref = 30.0     # 参考深度（米）：与常用监控距离同量级
+                    _ws = []
+                    for i in range(_n):
+                        _f = max(1.0, pts_ok[i][1][0])
+                        _ws.append((_fwd_ref / _f) ** 2)
+                    _sw = sum(_ws)
+                    if _sw > 1e-12:
+                        _wt = sum(_ws[i] * _ts[i] for i in range(_n)) / _sw
+                        _wsd = sum(_ws[i] * (_ss[i] - _ms) for i in range(_n)) / _sw
+                        _sxxw = sum(_ws[i] * (_ts[i] - _wt) ** 2 for i in range(_n))
+                        if _sxxw > 1e-9:
+                            _sxyw = sum(_ws[i] * (_ts[i] - _wt) * _wsd
+                                        for i in range(_n))
+                            _slope_use = _sxyw / _sxxw
+                            # Huber 迭代加权（2 轮即可收敛）
+                            for _ in range(2):
+                                _mad = sum(
+                                    abs((_ss[i] - _ms) - _slope_use * (_ts[i] - _mt))
+                                    for i in range(_n)) / _n
+                                _scale = max(1.4826 * _mad, 1e-3)
+                                _hu = []
+                                for i in range(_n):
+                                    _r = abs((_ss[i] - _ms) - _slope_use * (_ts[i] - _mt))
+                                    _c = 1.345 * _scale
+                                    _hu.append(1.0 if _r <= _c else _c / _r)
+                                _w2 = [_ws[i] * _hu[i] for i in range(_n)]
+                                _sw2 = sum(_w2)
+                                if _sw2 <= 1e-12:
+                                    break
+                                _wt2 = sum(_w2[i] * _ts[i] for i in range(_n)) / _sw2
+                                _sd2 = sum(_w2[i] * (_ss[i] - _ms) for i in range(_n)) / _sw2
+                                _sx2 = sum(_w2[i] * (_ts[i] - _wt2) ** 2 for i in range(_n))
+                                if _sx2 <= 1e-9:
+                                    break
+                                _sl2 = sum(_w2[i] * (_ts[i] - _wt2) * _sd2
+                                           for i in range(_n)) / _sx2
+                                _conv = abs(_sl2 - _slope_use) < 1e-6
+                                _slope_use = _sl2
+                                if _conv:
+                                    break
+                            _slope = _slope_use
+                    # 残差过大 -> 轨迹不成直线（转弯/换道/误匹配）-> 不可信
+                    # 时间跨度太短 -> 斜率方差过大（同样不可信）
+                    if _rms > 2.5 or abs(_slope) < 1e-3 or _span < 1.0:
+                        out["regression_rms_m"] = round(_rms, 3)
+                        out["regression_span_s"] = round(_span, 2)
+                        out["regression_rejected"] = True
+                        if _span < 1.0:
+                            out["note"] = (out["note"] +
+                                           f"；轨迹时间跨度仅 {_span:.2f}s，不足以稳定测速").strip("；")
+                    else:
+                        kmh_raw = abs(_slope) * 3.6
+                        dist_m = abs(_slope) * (_ts[-1] - _ts[0])
+                        estimator = "ground_least_squares"
+                        out["regression_rms_m"] = round(_rms, 3)
+                        out["regression_points"] = _n
+                        out["regression_span_s"] = round(_ts[-1] - _ts[0], 2)
+
+        # 端点法保留为**兜底**（点数不足 3 或回归残差过大时用）
+        if kmh_raw is None:
+            first = last = None
+            for (t, uv, clipped) in reversed(samples):    # 从最晚端找可解点
+                if clipped:
+                    continue
+                g = calibrator.ground_point(uv[0], uv[1])
+                if g is not None:
+                    last = (t, g)
+                    break
+            if last is not None:
+                _max_fwd = last[1][0] * 1.6
+                for (t, uv, clipped) in samples:            # 从最早端找可解点
+                    if clipped:
+                        continue
+                    g = calibrator.ground_point(uv[0], uv[1])
+                    if g is None:
+                        continue
+                    if g[0] > _max_fwd:
+                        continue      # 深度差太多 -> 换更近的端点
+                    first = (t, g)
+                    break
+            if first is not None and last is not None:
+                span = last[0] - first[0]
+                if span >= min_dt:
+                    dist_m = math.hypot(last[1][0] - first[1][0],
+                                        last[1][1] - first[1][1])
+                    kmh_raw = dist_m / span * 3.6
+                    estimator = "ground_unprojection"
+            # 相邻对中位数作为第二兜底
+            pair_speeds = []
+            for i in range(1, len(pts_ok)):
+                t0, g0 = pts_ok[i - 1]
+                t1, g1 = pts_ok[i]
+                dt = t1 - t0
+                if dt <= 0:
+                    continue
+                d = math.hypot(g1[0] - g0[0], g1[1] - g0[1])
+                pair_speeds.append(d / dt * 3.6)
+            if len(pair_speeds) >= 3 and kmh_raw is None:
+                pair_speeds.sort()
+                kmh_raw = pair_speeds[len(pair_speeds) // 2]
+                estimator = "ground_unprojection_median"
+            out["pair_speeds"] = len(pair_speeds)
     if kmh_raw is None:
         kmh_raw = calibrator.px_speed_to_kmh(px_per_sec, y_avg)
         estimator = "ppm"

@@ -1,0 +1,74 @@
+project: 智瞳·灵声
+# status 是工程维护标签，不代表 Graphify 自动验证了功能完成度。
+# core=核心工程；support=支撑工程；review=需要人工梳理；unclassified=尚未归类。
+modules:
+  - id: project-meta
+    label: 项目说明与配置
+    description: 项目入口、部署说明、基线与工程元信息
+    status: support
+    path_prefixes: [README.md, CLAUDE.md, DEPLOYMENT.md, PROJECT_BASELINE.md, GRAPHIFY-INDEX-ACCEPTANCE.md]
+  - id: api
+    label: 后端服务与算法
+    description: API 服务、实时视觉感知与跟踪、事件辅助能力、交通状态契约/流量/排队/Webster、CARLA 会话协调与感知评测、离线规划桥接；实时交通接线和多相位控制按阶段实施
+    status: core
+    path_prefixes: [api]
+  - id: web-admin
+    label: Web 管理端
+    description: Vue 管理端，含五个工作空间导航、实时检测监控、CARLA 会话状态入口、事件处置、Twin2D 历史事件复核、SinD 真值回放；实时交通指标与实时俯视态势尚未接入
+    status: core
+    path_prefixes: [web-admin]
+  - id: zhitong
+    label: AI 数据与模型
+    description: 数据集、模型训练与识别相关资源；与在线推理链路的实际耦合需继续核实
+    status: support
+    path_prefixes: [zhitong]
+  - id: digital-twin
+    label: 数字孪生与仿真
+    description: 数字孪生、场景表达与交通仿真相关代码
+    status: review
+    path_prefixes: [digital_twin]
+  - id: wechat-miniprogram
+    label: 微信小程序
+    description: 小程序端代码；与当前 Web 主流程的职责边界需要梳理
+    status: review
+    path_prefixes: [wechat-miniprogram]
+  - id: miniprogram
+    label: 旧版小程序目录
+    description: 独立小程序目录；需核对是否仍被维护或引用
+    status: review
+    path_prefixes: [miniprogram]
+  - id: tests
+    label: 自动化测试
+    description: 项目测试、接口契约与算法回归验证
+    status: support
+    path_prefixes: [tests, api/tests]
+  - id: docs
+    label: 项目文档
+    description: 产品方向、统一系统整合设计、架构、交接、验证证据与使用文档
+    status: support
+    path_prefixes: [docs]
+  - id: reports
+    label: 项目报告与过程记录
+    description: 调查报告、阶段记录与工程分析产物
+    status: support
+    path_prefixes: [reports]
+  - id: presentation
+    label: 演示与汇报材料
+    description: 项目展示、答辩与演示资产
+    status: support
+    path_prefixes: [presentation]
+  - id: scripts
+    label: 自动化脚本
+    description: 启动、维护、数据处理与辅助脚本
+    status: support
+    path_prefixes: [scripts]
+  - id: tools
+    label: 开发工具
+    description: 工程辅助工具与本地开发工具
+    status: support
+    path_prefixes: [tools]
+  - id: site
+    label: 独立站点
+    description: 静态站点或独立页面；与主 Web 管理端的关系待核实
+    status: review
+    path_prefixes: [site]

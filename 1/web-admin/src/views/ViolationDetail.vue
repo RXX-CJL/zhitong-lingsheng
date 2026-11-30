@@ -1,5 +1,13 @@
 <template>
   <div class="violation-detail" v-if="detail">
+    <header class="violation-detail-head">
+      <div>
+        <span class="detail-workspace-kicker">证据管理工作区 <i></i> 证据核验</span>
+        <h1>违规证据详情</h1>
+        <p>记录编号 #{{ detail.id }} · 记录时间 {{ detail.created_at || '—' }}</p>
+      </div>
+      <el-button @click="router.push('/violations')">返回违规记录</el-button>
+    </header>
     <!-- AI 决策摘要横幅（仅 v3 版本显示） -->
     <div v-if="processedData?.showBanner" class="ai-summary-banner">
       <!-- 样式 A：双模型一致 -->
@@ -1091,6 +1099,19 @@ async function handleReanalyze() {
 </script>
 
 <style scoped lang="scss">
+.violation-detail-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #dfe5ec;
+}
+.violation-detail-head h1 { margin: 0; color: #1f2d3d; font-size: 24px; line-height: 1.3; font-weight: 700; letter-spacing: -.025em; }
+.violation-detail-head p { margin: 6px 0 0; color: #758294; font-size: 12px; }
+@media (max-width: 680px) { .violation-detail-head { align-items: flex-start; flex-direction: column; } }
+
 .violation-detail {
   .ai-summary-banner {
     margin-bottom: 20px;
@@ -1725,4 +1746,104 @@ async function handleReanalyze() {
   font-size: 32px;
   margin-bottom: 16px;
 }
+
+/* LEGACY EVIDENCE REVIEW — align the single-record page with the command-center system */
+.violation-detail {
+  color: #1d2b3d;
+}
+.violation-detail :deep(.el-card) {
+  border: 1px solid #e1e8f0;
+  border-radius: 13px;
+  overflow: hidden;
+  box-shadow: 0 3px 14px rgba(20, 40, 70, .045);
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.violation-detail :deep(.el-card:hover) {
+  border-color: #cbd8e7;
+  box-shadow: 0 8px 24px rgba(20, 40, 70, .075);
+}
+.violation-detail :deep(.el-card__header) {
+  min-height: 52px;
+  padding: 13px 16px;
+  background: linear-gradient(180deg, #fff 0%, #f8fafc 100%);
+  border-bottom: 1px solid #edf1f6;
+  color: #26364a;
+  font-weight: 650;
+}
+.violation-detail :deep(.el-card__body) {
+  padding: 17px;
+}
+.violation-detail .image-container {
+  min-height: 360px;
+  border-radius: 9px;
+  background: radial-gradient(ellipse at center, #1d2b3d 0%, #0b111a 82%);
+  overflow: hidden;
+}
+.violation-detail .detail-image {
+  max-height: 560px;
+}
+.violation-detail .ai-summary-banner {
+  margin-bottom: 16px;
+}
+.violation-detail .ai-summary-banner :deep(.el-alert) {
+  border-radius: 12px;
+  padding: 15px 18px;
+  border: 1px solid #dce6f0;
+  box-shadow: 0 4px 16px rgba(20, 40, 70, .05);
+}
+.violation-detail .ai-summary-banner .inconsistent-alert {
+  border: 1px solid #e8c77c;
+  background: linear-gradient(110deg, #fff8e8, #fffdf7);
+  box-shadow: 0 4px 16px rgba(164, 111, 20, .08);
+}
+.violation-detail .plate-info-card {
+  border-radius: 10px;
+  border-color: #cbdcf0;
+  background: linear-gradient(130deg, #f5faff, #fff);
+}
+.violation-detail .analysis-section,
+.violation-detail .ai-trace-section,
+.violation-detail .additional-info,
+.violation-detail .timeline-section {
+  border-top-color: #e8edf3;
+}
+.violation-detail .action-buttons {
+  padding: 15px;
+  border: 1px solid #dce6f0;
+  border-radius: 10px;
+  background: #f8fbff;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.violation-detail .timeline-section {
+  padding-top: 18px;
+}
+.violation-detail .timeline-section h4 {
+  color: #26364a;
+  font-size: 15px;
+}
+@media (max-width: 900px) {
+  .violation-detail :deep(.el-col) {
+    width: 100%;
+    max-width: 100%;
+    flex: 0 0 100%;
+  }
+  .violation-detail .image-container { min-height: 240px; }
+  .violation-detail .plate-info-content { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .violation-detail :deep(.el-card) { transition: none !important; }
+}
+
+/* Evidence inspection workspace */
+.violation-detail-head { position:relative; display:flex; align-items:center; justify-content:space-between; gap:18px; min-height:116px; margin-bottom:18px; padding:22px 26px; overflow:hidden; border:1px solid #203b59; border-radius:15px; background:linear-gradient(112deg,#142940,#203d5e 72%,#2b4d72); box-shadow:0 9px 22px rgba(20,43,69,.1); }
+.violation-detail-head h1 { color:#fff; font-size:23px; letter-spacing:-.03em; }
+.violation-detail-head p { color:#b9cbe0; font-size:11px; }
+.violation-detail .detail-workspace-kicker { display:flex; align-items:center; gap:8px; margin-bottom:7px; color:#a9c1dc; font-size:10px; font-weight:750; letter-spacing:.08em; }
+.violation-detail .detail-workspace-kicker i { width:4px; height:4px; border-radius:50%; background:#8bb8e7; }
+.violation-detail :deep(.el-card) { border-radius:13px; border-color:#e0e7ef; box-shadow:0 4px 14px rgba(26,47,73,.035); }
+.violation-detail .image-container { border-radius:8px; background:#0b1523; }
+.violation-detail .detail-image { background:#080f18; }
+.violation-detail .plate-info-card { border-radius:12px; }
+@media (max-width:800px) { .violation-detail-head { align-items:flex-start; flex-direction:column; } }
 </style>

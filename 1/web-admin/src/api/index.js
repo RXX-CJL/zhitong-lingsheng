@@ -53,20 +53,56 @@ function installLoggingInterceptors(instance, tagName, baseURL) {
   )
 }
 
+// 给 axios 实例挂鉴权拦截器：请求带 JWT，401 时清登录态并跳登录页
+function attachAuthInterceptors(instance) {
+  instance.interceptors.request.use(config => {
+    const token = localStorage.getItem('zhitong_token')
+    if (token) config.headers.Authorization = `Bearer ${token}`
+    return config
+  })
+  instance.interceptors.response.use(
+    res => res,
+    err => {
+      const status = err?.response?.status
+      const url = err?.config?.url || ''
+      // 401 = token 失效/缺失，且不是登录接口本身报的错
+      if (status === 401 && !url.includes('/auth/login')) {
+        localStorage.removeItem('zhitong_token')
+        localStorage.removeItem('zhitong_user')
+        if (window.location.pathname !== '/login') {
+          window.location.href = '/login'
+        }
+      }
+      return Promise.reject(err)
+    }
+  )
+}
+
 const request = axios.create({
   baseURL: '/api',
   timeout: 15000
 })
 installLoggingInterceptors(request, 'axios', '/api')
+// 鉴权：带上 JWT；401 自动清登录态跳登录页
+attachAuthInterceptors(request)
 
 // 实时检测专用实例：直连后端，绕过 Vite 代理
 // 原因：Vite 代理在转发 MJPEG 流时会阻塞后续请求
-const BACKEND_DIRECT_URL = window.location.protocol + '//' + window.location.hostname + ':8001'
+//
+// 2026-11-26（Task-01）：导出该基址，供视频流 <img> 等非 axios 场景复用，
+// 避免各页面各自拼一遍 hostname:8001（LiveMonitor 与 AIDetect 此前就各写了一份）。
+// 生产/反向代理部署可用 VITE_API_DIRECT_BASE 覆盖（如 https://api.example.com）；
+// 未配置时保持原行为：同主机 + 8001。
+export const BACKEND_DIRECT_URL = (
+  (import.meta.env.VITE_API_DIRECT_BASE || '').replace(/\/+$/, '')
+  || window.location.protocol + '//' + window.location.hostname + ':8001'
+)
 const realtimeRequest = axios.create({
   baseURL: BACKEND_DIRECT_URL + '/api',
   timeout: 15000
 })
 installLoggingInterceptors(realtimeRequest, 'axios-rt', BACKEND_DIRECT_URL + '/api')
+attachAuthInterceptors(realtimeRequest)
 
 // ============== 违规管理 ==============
 export const getList = (params) => {
@@ -191,6 +227,25 @@ export const getAppealStats = () => {
   return request.get('/appeals/statistics/summary')
 }
 
+// ============== 用户与权限 ==============
+// 2026-11-26：系统设置页原先用前端硬编码数组假装用户管理，
+// 这里接上后端已有的 /api/auth/users 增删改查，刷新后仍以数据库为准。
+export const getUsers = () => {
+  return request.get('/auth/users')
+}
+
+export const createUser = (data) => {
+  return request.post('/auth/register', data)
+}
+
+export const updateUser = (userId, data) => {
+  return request.put(`/auth/users/${userId}`, data)
+}
+
+export const removeUser = (userId) => {
+  return request.delete(`/auth/users/${userId}`)
+}
+
 // ============== 系统管理 ==============
 export const getQuota = () => {
   return request.get('/system/quota')
@@ -246,6 +301,20 @@ export const stopRealtimeDetection = () => {
 export const getRealtimeStatus = () => {
   return realtimeRequest.get('/realtime/status')
 }
+
+export const setRealtimeSource = (source) => realtimeRequest.post('/realtime/source', source)
+
+// CARLA 连接状态与显式连接操作；连接由后端 session coordinator 持有。
+export const getCarlaStatus = () => realtimeRequest.get('/realtime/carla/status')
+export const connectCarla = () => realtimeRequest.post('/realtime/carla/connect')
+
+// 车辆左右分流列表（2026-11-26 Task-01 新增）
+// LiveMonitor 以 800ms 高频轮询它；与 /status 同走直连，避免挤 Vite 代理通道。
+export const getRealtimeVehicles = () => {
+  return realtimeRequest.get('/realtime/vehicles')
+}
+
+export const getRealtimeTrafficState = () => realtimeRequest.get('/realtime/traffic/state')
 
 export const forceCloudConsult = () => {
   return realtimeRequest.post('/realtime/consult')

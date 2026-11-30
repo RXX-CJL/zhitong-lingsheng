@@ -4,6 +4,7 @@
 支持多模型串联检测
 """
 import os
+import time
 import base64
 import json
 import cv2
@@ -11,6 +12,9 @@ import numpy as np
 from datetime import datetime
 
 from config import Config
+
+# 2026-11-28 P0：最近一次推理的耗时分解（供 /status 观测）
+LAST_TIMING = {}
 
 # 尝试导入 YOLO
 try:
@@ -606,13 +610,17 @@ TRAFFIC_CLASS_WHITELIST = {
 }
 
 def _process_image_input(image_input):
-    """处理图片输入，返回 numpy 数组"""
+    """处理图片输入，返回 numpy 数组；已解码 ndarray 直接复用。"""
+    if isinstance(image_input, np.ndarray):
+        return image_input
+    if not isinstance(image_input, (str, os.PathLike)):
+        return None
+    image_input = os.fspath(image_input)
     if image_input.startswith('data:image') or 'base64,' in image_input:
         if 'base64,' in image_input:
-            base64_data = image_input.split('base64,')[1]
+            base64_data = image_input.split('base64,', 1)[1]
         else:
             base64_data = image_input
-        
         image_data = base64.b64decode(base64_data)
         nparr = np.frombuffer(image_data, np.uint8)
         img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
@@ -620,9 +628,7 @@ def _process_image_input(image_input):
         img = cv2.imread(image_input)
     else:
         return None
-    
     return img
-
 
 def detect_with_yolo(image_input, model_key='yolov8n', conf_threshold=0.25):
     """
@@ -671,9 +677,36 @@ def detect_with_yolo(image_input, model_key='yolov8n', conf_threshold=0.25):
         #   且总检出数 20 -> 31（帧0）。代价是推理耗时 6ms -> 35ms（仍远快于帧间隔）。
         # 可用环境变量 YOLO_IMGSZ 覆盖（如低配机器可设 640）。
         _imgsz = int(os.environ.get('YOLO_IMGSZ', '1280'))
-        results = model(img, conf=conf_threshold, imgsz=_imgsz)
+        # ★2026-11-28：verbose=False。原来每次推理都会向 stdout 打 3 行
+        #   "0: ... Speed: ..."，后端跑在 cmd 窗口里，控制台渲染会把单次
+        #   推理从 ~45 ms 拖到 ~130 ms（实测：同一帧、同一模型，管道输出 45 ms，
+        #   cmd 窗口 130 ms）。这是 12 fps 闸门过不去的一个直接原因。
+        # ★2026-11-28：**显式指定 device**。原来只靠 init 时的 `.to('cuda')`，
+        #   而 ultralytics 的 predictor 按 `args.device` 选设备；实测后端进程
+        #   参数在 cuda:0、SM 占用却只有 6~11%，单次 130 ms —— 是 CPU 推理的
+        #   量级。这里显式传 cuda:0，确保生产路径真的走 GPU。
+        _dev = 'cpu'
+        try:
+            import torch as _torch
+            if _torch.cuda.is_available():
+                _dev = 'cuda:0'
+        except Exception:
+            pass
+        _t_call = time.perf_counter()
+        results = model(img, conf=conf_threshold, imgsz=_imgsz,
+                        verbose=False, device=_dev)
+        _model_ms = (time.perf_counter() - _t_call) * 1000.0
+        try:
+            if os.environ.get('DETECT_TIMING_LOG', '0') == '1':
+                _log = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    '..', '..', '_tmp', 'detect_timing.log')
+                with open(_log, 'a', encoding='utf-8') as _fh:
+                    _fh.write(f"{time.time():.3f} {model_key} {_model_ms:.1f}\n")
+        except Exception:
+            pass
         
         detections = []
+        _t_loop = time.perf_counter()
         class_names = model.names if hasattr(model, 'names') else {}
         
         for result in results:
@@ -691,7 +724,21 @@ def detect_with_yolo(image_input, model_key='yolov8n', conf_threshold=0.25):
                         class_name_cn = get_class_name_cn(color)
                         confidence = min(1.0, confidence * 0.7 + color_conf * 0.3)
                 
-                if model_key == 'vehicle' and class_name not in ['car', 'motorcycle', 'truck', 'bus']:
+                # ★★2026-11-19：这里就是"项目识别不出行人"的真正原因。
+                #   模型是标准 COCO yolov8s（80 类，person 在第 0 位），但这一行
+                #   把 vehicle 模型的结果硬裁成 4 类车 —— person 在离开模型时
+                #   就被丢掉了，后面的白名单、tracker、行为规则全都看不到它。
+                #   实测：40 段斑马线视频、每段 3 帧，person 检出数全部为 0，
+                #   而画面里明明有行人（_tmp/probe_persons.py + video_009.jpg）。
+                #   现在放行 person；bicycle 仍保持原来的丢弃（误检多，未验证）。
+                # ★★2026-11-28：放行 traffic light。
+                #   原来 vehicle 模型只留 4 类车 + person，把同一次推理里的
+                #   traffic light 丢掉，然后为了找灯又跑一遍同样权重的
+                #   traffic_light_best.pt（实测两模型 27/27 框逐位相同）。
+                #   放行后单次推理同时提供车辆与灯框，删掉第二次全图推理。
+                if model_key == 'vehicle' and class_name not in [
+                        'car', 'motorcycle', 'truck', 'bus', 'person',
+                        'traffic light']:
                     continue
                 
                 detections.append({
@@ -701,6 +748,16 @@ def detect_with_yolo(image_input, model_key='yolov8n', conf_threshold=0.25):
                     'bbox': bbox
                 })
         
+        _loop_ms = (time.perf_counter() - _t_loop) * 1000.0
+        LAST_TIMING.update({
+            'model_key': model_key,
+            'model_ms': round(_model_ms, 1),
+            'loop_ms': round(_loop_ms, 1),
+            'total_ms': round((time.perf_counter() - _t_call) * 1000.0, 1),
+            'n': len(detections),
+            'device': _dev,
+            'predictor_device': str(getattr(model, 'device', '?')),
+        })
         return {
             'success': True,
             'detections': detections,
@@ -742,12 +799,21 @@ def _detect_traffic_light_color(img, bbox):
     roi = img[y1:y2, x1:x2]
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     
-    red_lower1 = np.array([0, 100, 100])
-    red_upper1 = np.array([10, 255, 255])
-    red_lower2 = np.array([160, 100, 100])
+    # ── 2026-11-09 修复（黑壳改造后暴露的两个真缺陷）─────────────────────
+    # 缺陷1：红灯的橙色光晕 H≈15-22 落在「黄灯」区间，导致红灯被判成 yellow。
+    #        实测红黄像素数几乎打平（218 vs 222），谁多几个像素就判谁。
+    #        修法：红的饱和度门槛 100→120、上界 10→14；黄的下界 15→22，
+    #        两者之间留 H∈(14,22) 死区，红橙过渡不再参与任何一方。
+    # 缺陷2：分母是「整个框的像素」，框一大比例就被摊薄
+    #        （黑壳下整个灯箱里红像素只占 2.6%），直接被 5% 门槛判成「认不出」。
+    #        修法：分母改成「已着色像素」之和，框大小不再影响判定；
+    #        另加绝对下限 30px，避免少量噪点被当成 100% 纯色。
+    red_lower1 = np.array([0, 120, 100])
+    red_upper1 = np.array([14, 255, 255])
+    red_lower2 = np.array([165, 120, 100])
     red_upper2 = np.array([180, 255, 255])
     
-    yellow_lower = np.array([15, 100, 100])
+    yellow_lower = np.array([22, 100, 100])
     yellow_upper = np.array([40, 255, 255])
     
     green_lower = np.array([40, 50, 50])
@@ -764,18 +830,18 @@ def _detect_traffic_light_color(img, bbox):
     yellow_pixels = cv2.countNonZero(mask_yellow)
     green_pixels = cv2.countNonZero(mask_green)
     
-    total_pixels = roi.shape[0] * roi.shape[1]
-    
-    if total_pixels == 0:
+    colored = red_pixels + yellow_pixels + green_pixels
+    if colored < 30:
         return None, 0
     
-    red_ratio = red_pixels / total_pixels
-    yellow_ratio = yellow_pixels / total_pixels
-    green_ratio = green_pixels / total_pixels
+    red_ratio = red_pixels / colored
+    yellow_ratio = yellow_pixels / colored
+    green_ratio = green_pixels / colored
     
     max_ratio = max(red_ratio, yellow_ratio, green_ratio)
     
-    if max_ratio < 0.05:
+    # 要求明显过半；三色接近说明分不清，宁可不判也不猜
+    if max_ratio < 0.5:
         return None, 0
     
     if red_ratio == max_ratio:
@@ -831,7 +897,7 @@ def detect_with_multiple_models(image_input, model_keys=None, conf_threshold=0.2
     }
 
 
-def multi_model_detect(image_input, conf_threshold=0.25):
+def multi_model_detect(image_input, conf_threshold=0.25, source_type=None):
     """
     多模型串联检测 - 完整的交通违规检测流程
     
@@ -886,18 +952,17 @@ def multi_model_detect(image_input, conf_threshold=0.25):
     
     all_detections = []
     detection_set = set()
-    
-    # ★★2026-10-06 由 DSH 改为**可配置**（环境变量 YOLO_MODEL_SEQUENCE）。
-    # 起因（实测数据）：用户反馈"识别框帧率太低、跟不上车"。定位后：
-    #   · 每处理 1 帧要串行跑这 5 个模型，**稳态 139ms/帧**（GPU 只占 393MB/8.5GB）；
-    #   · 但端到端真实吞吐只有 ~3 fps（338ms/帧）-> 提 FRAME_RATE 也上不去；
-    #   · 其中 `license_plate` **模型文件根本不存在**，回退成 COCO yolov8s，
-    #     检出的却是"消防栓/盆栽/运动球"这类无关目标（实测 12 个），
-    #     既白花 ~30ms/帧，又把这些垃圾塞进 all_detections 污染去重与规则判定。
-    # 所以按场景裁剪模型序列是**正确且必要**的优化，而不是偷工减料：
-    #   闯红灯/测速场景实际只需要 vehicle + traffic_light（+ 需要时 helmet）。
-    # 用法（不设则保持原样，向后兼容）：
-    #   YOLO_MODEL_SEQUENCE=vehicle,traffic_light,helmet
+    # 一帧只解码一次，后续模型共享同一 ndarray，避免每个模型重复 Base64/JPEG 解码。
+    try:
+        decoded_image = _process_image_input(image_input)
+    except Exception as exc:
+        detection_result['message'] = f'Invalid image input: {exc}'
+        return detection_result
+    if decoded_image is None:
+        detection_result['message'] = 'Invalid image input'
+        return detection_result
+    image_input = decoded_image
+    # 默认模型顺序仍保留环境变量兼容；实时监控页的检测项开关优先驱动按需调度。
     _DEFAULT_SEQ = [
         ('vehicle', '高精度车辆检测'),
         ('traffic_light', '红绿灯检测'),
@@ -905,20 +970,25 @@ def multi_model_detect(image_input, conf_threshold=0.25):
         ('lane', '车道线检测'),
         ('license_plate', '车牌检测'),
     ]
-    _want = os.environ.get('YOLO_MODEL_SEQUENCE', '').strip()
-    if _want:
-        _names = {'vehicle': '高精度车辆检测', 'traffic_light': '红绿灯检测',
-                  'helmet': '头盔检测', 'lane': '车道线检测',
-                  'license_plate': '车牌检测'}
-        picked = [(k.strip(), _names.get(k.strip(), k.strip()))
-                  for k in _want.split(',') if k.strip() in _names]
-        model_sequence = picked or _DEFAULT_SEQ
-        if picked and not getattr(multi_model_detect, '_seq_logged', False):
-            multi_model_detect._seq_logged = True
-            print(f'[multi_model_detect] 模型序列由 YOLO_MODEL_SEQUENCE 裁剪为: '
-                  f'{[k for k, _ in picked]}（默认 5 个）')
-    else:
-        model_sequence = _DEFAULT_SEQ
+    _names = {'vehicle': '高精度车辆检测', 'traffic_light': '红绿灯检测',
+              'helmet': '头盔检测', 'lane': '车道线检测',
+              'license_plate': '车牌检测'}
+    try:
+        # 延迟导入，避开模块初始化期的循环依赖；实时设置每帧读取，修改后无需重启。
+        from realtime_detector import get_effective_model_sequence
+        _runtime_keys = get_effective_model_sequence(source_type=source_type)
+        model_sequence = [(k, _names[k]) for k in _runtime_keys if k in _names]
+    except Exception:
+        _want = os.environ.get('YOLO_MODEL_SEQUENCE', '').strip()
+        if _want:
+            picked = [(k.strip(), _names[k.strip()])
+                      for k in _want.split(',') if k.strip() in _names]
+            model_sequence = picked or _DEFAULT_SEQ
+        else:
+            model_sequence = _DEFAULT_SEQ
+    if str(source_type or '').lower() == 'carla':
+        model_sequence = [(k, name) for k, name in model_sequence if k != 'traffic_light']
+
 
     # ★2026-10-06 由 DSH 新增：把**实际生效的序列**记为模块级状态，
     # 供 /api/realtime/status 暴露（配置必须可观测，不能靠猜日志）。
@@ -932,11 +1002,23 @@ def multi_model_detect(image_input, conf_threshold=0.25):
         pass
 
     for model_key, model_name in model_sequence:
-        result = detect_with_yolo(image_input, model_key, conf_threshold)
+        # ★2026-11-19：vehicle 模型改用低阈值推理，专门为了行人。
+        #   实测同一帧：conf=0.25 检出 13 个 person，置信度最低 0.26；
+        #   而线上 CONFIDENCE_THRESHOLD=0.5，滤完只剩 1~3 个 —— 画面里
+        #   明明有十几个人。推理完再按类别把门槛加回去：
+        #   person 保留 0.25+，其余类别仍按 conf_threshold 裁，
+        #   车辆判定行为与改动前完全一致。
+        _thr = (0.25 if (model_key == 'vehicle' and conf_threshold > 0.25)
+                else conf_threshold)
+        result = detect_with_yolo(image_input, model_key, _thr)
         detection_result[f'{model_key}_detection'] = result
-        
+
         if result['success']:
             for det in result['detections']:
+                if (model_key == 'vehicle'
+                        and det.get('class_name') != 'person'
+                        and det.get('confidence', 0.0) < conf_threshold):
+                    continue
                 det['source_model'] = model_key
                 det['source_model_name'] = MODEL_CONFIG.get(model_key, {}).get('name', model_key)
                 key = (det['class_name'], tuple(det['bbox']))

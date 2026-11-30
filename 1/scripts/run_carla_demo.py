@@ -16,6 +16,10 @@ CARLA 仿真一键演示脚本。
     py -3 scripts/run_carla_demo.py --scene violation
 
 注意：CARLA 未启动时脚本不会崩溃，会以降级模式输出提示并退出。
+
+⚠ 2026-11-26：本脚本的“红绿灯违规”由 CARLA actor 位置/速度/灯态直接判定，
+**不是智瞳视觉检测的结果**，不能当作感知能力演示。需要“视觉检测 + 真值评测”
+请使用 ``scripts/run_carla_benchmark.py``；本脚本保留仅作历史演示入口。
 """
 
 from __future__ import annotations
@@ -211,6 +215,8 @@ def run_detection_loop(src: CarlaSource, total_frames: int, scene_info: Dict[str
 
 def main() -> int:
     args = build_args()
+    logger.warning('本演示的红绿灯违规来自 CARLA 真值，不是视觉检测；'
+                   '感知评测请用 scripts/run_carla_benchmark.py')
     logger.info('=== CARLA 演示启动 ===')
     logger.info('场景=%s 主机=%s 端口=%d 车辆=%d 行人=%d 帧数=%d',
                 args.scene, args.host, args.port, args.vehicles, args.walkers, args.frames)

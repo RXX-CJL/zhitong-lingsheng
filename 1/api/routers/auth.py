@@ -11,11 +11,33 @@ from datetime import datetime, timedelta
 from typing import Optional
 import os
 
+from pydantic import BaseModel
+
 from database import get_db
 from models import User
 from schemas import ApiResponse
 
 router = APIRouter(prefix="/api/auth", tags=["认证"])
+
+_ALLOWED_ROLES = ("admin", "operator")
+
+
+class UserCreateRequest(BaseModel):
+    """管理员创建用户请求（密码走请求体，不放进 URL）。"""
+    username: str
+    password: str
+    name: Optional[str] = None
+    email: Optional[str] = None
+    role: str = "operator"
+
+
+class UserUpdateRequest(BaseModel):
+    """管理员更新用户请求；字段为 None 表示不修改。"""
+    role: Optional[str] = None
+    is_active: Optional[bool] = None
+    name: Optional[str] = None
+    email: Optional[str] = None
+    password: Optional[str] = None
 
 # 安全配置
 # 生产环境必须设置 ZHITONG_JWT_SECRET 环境变量；默认值仅用于本地开发
@@ -123,37 +145,52 @@ async def read_users_me(current_user: User = Depends(get_current_active_user)):
 
 @router.post("/register", response_model=ApiResponse)
 async def register_user(
-    username: str,
-    password: str,
-    name: Optional[str] = None,
-    email: Optional[str] = None,
+    payload: UserCreateRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_admin)
 ):
-    """管理员创建新用户"""
+    """管理员创建新用户。
+
+    ★2026-11-26：原实现对前端传的 role **写死忽略**（一律 "user"），
+    管理端角色选择器实际无效。现在按请求体落库，非法角色明确拒绝。
+    """
+    username = (payload.username or "").strip()
+    password = payload.password or ""
+    if not username or not password:
+        return ApiResponse(
+            success=False,
+            message="用户名和密码不能为空"
+        )
+    if payload.role not in _ALLOWED_ROLES:
+        return ApiResponse(
+            success=False,
+            message="角色必须是 admin 或 operator"
+        )
     if db.query(User).filter(User.username == username).first():
         return ApiResponse(
             success=False,
             message="用户名已存在"
         )
-    
+
     hashed_password = get_password_hash(password)
     new_user = User(
         username=username,
         password_hash=hashed_password,
-        name=name or username,
-        email=email,
-        role="user"
+        name=payload.name or username,
+        email=payload.email,
+        role=payload.role,
+        is_active=True
     )
-    
+
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    
+
     return ApiResponse(
         success=True,
         message="用户创建成功",
-        data={"user_id": new_user.id, "username": new_user.username}
+        data={"user_id": new_user.id, "username": new_user.username,
+              "role": new_user.role}
     )
 
 @router.get("/users", response_model=ApiResponse)
@@ -185,37 +222,59 @@ async def list_users(
 @router.put("/users/{user_id}", response_model=ApiResponse)
 async def update_user(
     user_id: int,
-    role: Optional[str] = None,
-    is_active: Optional[bool] = None,
-    name: Optional[str] = None,
-    email: Optional[str] = None,
+    payload: UserUpdateRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_admin)
 ):
-    """管理员更新用户信息"""
+    """管理员更新用户信息（含密码重置）。
+
+    ★2026-11-26：原实现**没有 password 参数**，管理端“编辑时不填则保持原密码”
+    实际是句空话——填了也不会改。现在支持可选密码更新；同时禁止管理员
+    停用/降级自己，避免把自己锁在门外。
+    """
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         return ApiResponse(
             success=False,
             message="用户不存在"
         )
-    
-    if role is not None:
-        user.role = role
-    if is_active is not None:
-        user.is_active = is_active
-    if name is not None:
-        user.name = name
-    if email is not None:
-        user.email = email
-    
+
+    if payload.role is not None and payload.role not in _ALLOWED_ROLES:
+        return ApiResponse(
+            success=False,
+            message="角色必须是 admin 或 operator"
+        )
+    if user.id == current_user.id:
+        if payload.is_active is False:
+            return ApiResponse(
+                success=False,
+                message="不能停用自己"
+            )
+        if payload.role is not None and payload.role != "admin":
+            return ApiResponse(
+                success=False,
+                message="不能降级自己的管理员角色"
+            )
+
+    if payload.role is not None:
+        user.role = payload.role
+    if payload.is_active is not None:
+        user.is_active = bool(payload.is_active)
+    if payload.name is not None:
+        user.name = payload.name
+    if payload.email is not None:
+        user.email = payload.email
+    if payload.password:
+        user.password_hash = get_password_hash(payload.password)
+
     db.commit()
     db.refresh(user)
-    
+
     return ApiResponse(
         success=True,
         message="更新成功",
-        data={"user_id": user.id}
+        data={"user_id": user.id, "role": user.role,
+              "is_active": bool(user.is_active)}
     )
 
 @router.delete("/users/{user_id}", response_model=ApiResponse)
@@ -247,7 +306,7 @@ async def delete_user(
     )
 
 def init_default_user(db: Session):
-    """初始化默认管理员用户"""
+    """初始化默认账号：管理员 admin + 操作员 operator（演示用）"""
     admin = db.query(User).filter(User.username == "admin").first()
     if not admin:
         admin = User(
@@ -262,3 +321,19 @@ def init_default_user(db: Session):
         print("✓ 默认管理员用户已创建 (admin/admin123)")
     else:
         print("✓ 默认管理员用户已存在")
+
+    # 操作员账号：非管理员，用于演示「普通账号看不到系统设置/系统日志」
+    operator = db.query(User).filter(User.username == "operator").first()
+    if not operator:
+        operator = User(
+            username="operator",
+            password_hash=get_password_hash("operator123"),
+            name="操作员",
+            role="operator",
+            is_active=True
+        )
+        db.add(operator)
+        db.commit()
+        print("✓ 默认操作员用户已创建 (operator/operator123)")
+    else:
+        print("✓ 默认操作员用户已存在")

@@ -1,5 +1,23 @@
 <template>
   <div class="ai-detect">
+    <div class="ai-workspace-heading">
+      <div>
+        <div class="ai-workspace-eyebrow"><span></span> CITYGUARDIAN / AI ANALYSIS WORKSPACE</div>
+        <h1>智能识别工作台</h1>
+        <p>本地视觉检测、云端辅助分析与人工复核协同工作，所有模型结果均保留可追溯依据。</p>
+      </div>
+      <div class="ai-workspace-state"><span class="ai-state-label">当前任务状态</span><el-tag :type="analysisStateType" effect="light" round>{{ analysisStateLabel }}</el-tag></div>
+    </div>
+    <div class="ai-workflow-rail">
+      <div class="ai-workflow-step"><span class="ai-workflow-index">01</span><div><strong>证据输入</strong><small>图片 / 短视频 / 摄像头</small></div></div>
+      <span class="ai-workflow-line"></span>
+      <div class="ai-workflow-step"><span class="ai-workflow-index ai-workflow-index--blue">02</span><div><strong>本地 AI 检测</strong><small>YOLO 目标识别</small></div></div>
+      <span class="ai-workflow-line"></span>
+      <div class="ai-workflow-step"><span class="ai-workflow-index ai-workflow-index--orange">03</span><div><strong>云端辅助研判</strong><small>按配置执行 / 取决于服务可用性</small></div></div>
+      <span class="ai-workflow-line"></span>
+      <div class="ai-workflow-step"><span class="ai-workflow-index ai-workflow-index--slate">04</span><div><strong>人工确认</strong><small>形成审核结论</small></div></div>
+    </div>
+
     <el-card shadow="hover">
       <template #header>
         <div class="card-header">
@@ -485,6 +503,18 @@ function fmtAge(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(0)} ms`
 }
 const consultResult = ref(null)
+const analysisStateLabel = computed(() => {
+  if (analyzing.value || realtimeLoading.value) return '任务执行中'
+  if (isDetecting.value) return videoLoaded.value ? '实时检测中' : '正在连接视频源'
+  if (result.value) return '分析完成 · 待人工确认'
+  return '等待任务输入'
+})
+const analysisStateType = computed(() => {
+  if (analyzing.value || realtimeLoading.value) return 'warning'
+  if (isDetecting.value && videoLoaded.value) return 'success'
+  return 'info'
+})
+
 
 let statusTimer = null
 
@@ -771,7 +801,39 @@ onUnmounted(() => {
 
 <style scoped lang="scss">
 .ai-detect {
-  .card-header {
+    .ai-workspace-heading {
+    display:flex; align-items:center; justify-content:space-between; gap:20px;
+    margin:0 0 16px; padding:5px 2px 16px; border-bottom:1px solid var(--zt-border);
+  }
+  .ai-workspace-eyebrow { display:flex; align-items:center; gap:8px; margin-bottom:7px; color:#8290a3; font-size:9px; font-weight:800; letter-spacing:.15em; }
+  .ai-workspace-eyebrow span { width:17px; height:2px; border-radius:2px; background:var(--zt-primary); }
+  .ai-workspace-heading h1 { margin:0 0 5px; color:var(--zt-text); font-size:22px; font-weight:750; letter-spacing:-.02em; }
+  .ai-workspace-heading p { margin:0; color:var(--zt-text-muted); font-size:12px; line-height:1.6; }
+  .ai-workspace-state { display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex:none; }
+  .ai-state-label { color:#8b97a7; font-size:10px; }
+  .ai-workflow-rail {
+    display:flex; align-items:center; gap:10px; margin-bottom:18px; padding:13px 16px;
+    border:1px solid #e6ebf2; border-radius:11px; background:linear-gradient(110deg,#fff,#f9fbfe);
+  }
+  .ai-workflow-step { display:flex; align-items:center; gap:9px; min-width:0; }
+  .ai-workflow-index { display:grid; flex:none; width:27px; height:27px; place-items:center; border-radius:8px; color:#a85a18; background:#fff2e4; font-family:var(--zt-font-mono); font-size:10px; font-weight:800; }
+  .ai-workflow-index--blue { color:#245bb5; background:#edf4ff; }
+  .ai-workflow-index--orange { color:#a85a18; background:#fff2e4; }
+  .ai-workflow-index--slate { color:#66758a; background:#eef1f5; }
+  .ai-workflow-step div { display:flex; flex-direction:column; gap:3px; min-width:0; }
+  .ai-workflow-step strong { color:#34465d; font-size:11px; white-space:nowrap; }
+  .ai-workflow-step small { color:#98a2b3; font-size:9px; white-space:nowrap; }
+  .ai-workflow-line { flex:1; min-width:10px; height:1px; background:#dfe5ed; }
+  @media (max-width:900px) {
+    .ai-workflow-rail { align-items:flex-start; flex-direction:column; gap:8px; }
+    .ai-workflow-line { width:1px; height:10px; margin-left:13px; }
+  }
+  @media (max-width:600px) {
+    .ai-workspace-heading { align-items:flex-start; flex-direction:column; }
+    .ai-workspace-state { align-items:flex-start; }
+  }
+
+.card-header {
     display: flex;
     justify-content: space-between;
     align-items: center;

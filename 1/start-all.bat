@@ -20,8 +20,8 @@ rem     so every backend edit restarted the whole process, and
 rem     realtime_detector / ultralytics / torch module-level loading is heavy -
 rem     demos suffered long stalls and zombie processes. Default is now
 rem     NO --reload, matching the instance that was already running:
-rem       python.exe -m uvicorn app:app --host 127.0.0.1 --port 8001
-rem     Need auto-reload while editing:  start-all.bat --reload
+rem       python.exe -m uvicorn app:app --host 0.0.0.0 --port 8001
+rem     LAN is the default; use start-all.bat --localhost for local-only mode.
 rem
 rem  3) node was not on PATH. This machine has node at E:\node.exe
 rem     (non-standard). We now probe E:\node.exe -> where node.
@@ -42,12 +42,14 @@ set "WITH_RELOAD=0"
 if /i "%~1"=="--reload" set "WITH_RELOAD=1"
 if /i "%~2"=="--reload" set "WITH_RELOAD=1"
 
-rem ---- Bind address (added 2026-11-17) ----------------------------------------
-rem  Default 127.0.0.1: only this machine can reach the API.
-rem  The phone demo needs the API reachable from the LAN, so run:
-rem      start-all.bat --lan
+rem ---- Bind address ------------------------------------------------------------
+rem  LAN is the default so the phone demo works after the normal one-click start.
+rem  The phone demo works with the normal start-all.bat command.
+rem  Use --localhost only when LAN access is explicitly unwanted.
 rem  Windows Firewall may still block inbound 8001; see docs/MOBILE_DEMO.md.
-set "BIND=127.0.0.1"
+set "BIND=0.0.0.0"
+if /i "%~1"=="--localhost" set "BIND=127.0.0.1"
+if /i "%~2"=="--localhost" set "BIND=127.0.0.1"
 if /i "%~1"=="--lan" set "BIND=0.0.0.0"
 if /i "%~2"=="--lan" set "BIND=0.0.0.0"
 
@@ -62,8 +64,10 @@ rem            while model inference itself needs just 139 ms. Between two
 rem            detections the video advances 0.30 s (6 frames at 20 fps), so the
 rem            boxes only moved twice a second.
 rem
-rem   YOLO_IMGSZ=960       1280 -> 960 cuts preprocess cost; small targets
-rem                        (traffic light, plate) still detected.
+rem   YOLO_IMGSZ=1280       see the note above the assignment below (2026-11-28:
+rem                        raised from 640 for the 4096x2160 road video; on the
+rem                        same 4K frame, 640 found 2 vehicles, 1280 found 10,
+rem                        inference only 6.1 -> 15.9 ms).
 rem   FRAME_RATE=12        detection budget. Measured 2026-11-18 on RTX 4060
 rem                        with the 960 setting: 6 -> 4.85 fps, 12 -> 7.04 fps,
 rem                        15 -> 3.9 fps, 20 -> 4.29 fps. Over ~12 the detection
@@ -83,7 +87,14 @@ rem                        speed measurement are unaffected. Set to 0 to disable
 rem
 rem  To go back to the old behaviour: comment out these four lines.
 rem ============================================================================
-set "TUNE_IMGSZ=960"
+rem  YOLO_IMGSZ=1280 (2026-11-28, raised from 640 for 4K sources).
+rem                     Same 4096x2160 frame: 640 found 2 vehicles, 960 found 7,
+rem                     1280 found 10; inference 6.1 / 10.2 / 15.9 ms. The old
+rem                     640 note applied to 1200x1100 crosswalk clips; for 4K
+rem                     road video 640 drops most mid/far vehicles, which reads
+rem                     as "cars without boxes". If the source goes back to
+rem                     1080p / 1200-wide, 640-960 is enough.
+set "TUNE_IMGSZ=1280"
 set "TUNE_FRAME_RATE=12"
 set "TUNE_MODEL_SEQUENCE=vehicle,traffic_light,helmet,lane"
 set "TUNE_BOX_PREDICTION=1"
@@ -118,8 +129,21 @@ echo.
 echo [1/4] Backend API (port 8001)
 netstat -ano | findstr /r /c:"TCP.*:8001 .*LISTENING" >nul 2>&1
 if not errorlevel 1 (
-  echo   [SKIP] port 8001 already listening - reusing the running backend.
-  echo          To restart after code edits: restart-backend.bat
+  rem A listener may still be bound to loopback from an older start-all run.
+  rem If LAN is requested, detect that case and safely relaunch via the guarded
+  rem restart script instead of silently reusing a phone-inaccessible backend.
+  if "%BIND%"=="0.0.0.0" (
+    powershell -NoProfile -Command "$a = @(Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalAddress -Unique); if ($a -contains '127.0.0.1' -or $a -contains '::1') { exit 2 } else { exit 0 }" >nul 2>&1
+    if errorlevel 2 (
+      echo   [RESTART] existing backend is loopback-only; switching it to LAN mode ...
+      call "%~dp0restart-backend.bat" --lan --quiet
+      if errorlevel 1 echo   [FAIL] automatic LAN restart failed. Run restart-backend.bat --lan manually.
+    ) else (
+      echo   [SKIP] port 8001 already listening with LAN access - reusing backend.
+    )
+  ) else (
+    echo   [SKIP] port 8001 already listening - reusing the running backend.
+  )
 ) else (
   if "%WITH_RELOAD%"=="1" (
     start "ZhiTong Backend API" cmd /k cd /d %~dp0 ^&^& set "PYTHONPATH=%~dp0api;%~dp0" ^&^& set "YOLO_IMGSZ=%TUNE_IMGSZ%" ^&^& set "FRAME_RATE=%TUNE_FRAME_RATE%" ^&^& set "YOLO_MODEL_SEQUENCE=%TUNE_MODEL_SEQUENCE%" ^&^& set "BOX_PREDICTION=%TUNE_BOX_PREDICTION%" ^&^& set "PADDLE_PDX_CACHE_HOME=%PADDLE_PDX_CACHE_HOME%" ^&^& set "PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=%PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT%" ^&^& set "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=%PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK%" ^&^& "%PYEXE%" -m uvicorn app:app --host %BIND% --port 8001 --reload
@@ -127,7 +151,7 @@ if not errorlevel 1 (
     start "ZhiTong Backend API" cmd /k cd /d %~dp0 ^&^& set "PYTHONPATH=%~dp0api;%~dp0" ^&^& set "YOLO_IMGSZ=%TUNE_IMGSZ%" ^&^& set "FRAME_RATE=%TUNE_FRAME_RATE%" ^&^& set "YOLO_MODEL_SEQUENCE=%TUNE_MODEL_SEQUENCE%" ^&^& set "BOX_PREDICTION=%TUNE_BOX_PREDICTION%" ^&^& set "PADDLE_PDX_CACHE_HOME=%PADDLE_PDX_CACHE_HOME%" ^&^& set "PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=%PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT%" ^&^& set "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=%PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK%" ^&^& "%PYEXE%" -m uvicorn app:app --host %BIND% --port 8001
   )
   echo   started, waiting 5s ...
-  timeout /t 5 /nobreak >nul
+  ping -n 6 127.0.0.1 >nul
 )
 echo.
 
@@ -141,7 +165,7 @@ if not errorlevel 1 (
   ) else (
     start "ZhiTong Web Admin" cmd /k cd /d %~dp0web-admin ^&^& set "PATH=E:\;%%PATH%%" ^&^& npm run dev
     echo   started, waiting 6s ...
-    timeout /t 6 /nobreak >nul
+    ping -n 7 127.0.0.1 >nul
   )
 )
 echo.
@@ -156,12 +180,20 @@ if not errorlevel 1 (
   ) else (
     start "ZhiTong Site" cmd /k cd /d %~dp0site ^&^& set "PATH=E:\;%%PATH%%" ^&^& npm run dev
     echo   started, waiting 6s ...
-    timeout /t 6 /nobreak >nul
+    ping -n 7 127.0.0.1 >nul
   )
 )
 echo.
 
-echo [4/4] Opening browser...
+echo [4/4] Waiting for backend /health (model load can take ~60s) ...
+powershell -NoProfile -Command "$deadline=(Get-Date).AddSeconds(90); while((Get-Date) -lt $deadline){ try{ $r=Invoke-RestMethod -Uri 'http://127.0.0.1:8001/health' -TimeoutSec 2; if($r.status -eq 'healthy'){ exit 0 } }catch{}; Start-Sleep -Seconds 2 }; exit 1"
+if errorlevel 1 (
+  echo   [WARN] backend /health not ready after 90s - check the backend window.
+) else (
+  echo   backend /health OK.
+)
+echo.
+echo Opening browser...
 echo =========================================
 echo   Startup Complete
 echo   - Official Site : http://localhost:5174

@@ -1,5 +1,52 @@
 <template>
   <div class="live-page">
+    <header class="live-intro">
+      <div>
+        <span class="live-intro__kicker">智能运行中心 <i></i> 实时感知</span>
+        <h1>路口智能运行中心</h1>
+        <p>融合实时检测、车辆跟踪与交通指标；手机扫码可打开同一视频源和识别画面。</p>
+      </div>
+      <div class="live-intro__state" :class="status.running ? 'is-running' : 'is-idle'">
+        <span class="dot" :class="status.running ? 'on' : 'off'"></span>
+        <span>{{ status.running ? '检测任务运行中' : '检测任务未启动' }}</span>
+      </div>
+    </header>
+    <section class="runtime-context" aria-label="运行数据来源与能力状态">
+      <div class="runtime-context__source">
+        <span class="runtime-context__label">当前检测来源</span>
+        <strong>{{ currentSourceLabel }}</strong>
+        <span class="runtime-context__hint">以 /api/realtime/status 返回值为准</span>
+      </div>
+      <div class="runtime-context__metric">
+        <span class="runtime-context__label">流量 · 排队 · 延误</span>
+        <strong>{{ trafficSummaryLabel }}</strong>
+        <span class="runtime-context__hint">{{ trafficState?.reason || '60 秒窗口 · 数据来自当前 YOLO 跟踪帧' }}</span>
+      </div>
+      <div class="runtime-context__carla">
+        <div>
+          <span class="runtime-context__label">CARLA 仿真会话</span>
+          <strong>{{ carlaStateLabel }}</strong>
+          <span class="runtime-context__hint">连接不等于切换检测源；此处不提供信号控制</span>
+        </div>
+        <div class="runtime-context__carla-actions">
+          <el-button size="small" :loading="carlaBusy" :disabled="carlaStatus?.connected" @click="connectCarlaSession">
+            {{ carlaStatus?.connected ? '已连接' : '连接 CARLA' }}
+          </el-button>
+          <el-button size="small" type="success" :loading="carlaTrafficBusy"
+                     :disabled="!carlaStatus?.connected" @click="spawnCarlaTraffic">
+            生成车流
+          </el-button>
+        </div>
+      </div>
+      <div class="runtime-context__twin">
+        <div>
+          <span class="runtime-context__label">俯视轨迹复核</span>
+          <strong>事件历史回放</strong>
+          <span class="runtime-context__hint">Twin2D 不是当前实时路口态势</span>
+        </div>
+        <el-button size="small" @click="router.push('/twin')">打开复核</el-button>
+      </div>
+    </section>
     <!-- ===== 顶部：状态条 ===== -->
     <div class="live-bar">
       <div class="bar-left">
@@ -7,7 +54,20 @@
         <span class="bar-title">实时监测</span>
         <span class="bar-meta">{{ status.running ? '检测中' : '未启动' }}</span>
         <span class="bar-meta">已处理 {{ status.processed_frames || 0 }} 帧</span>
-        <span class="bar-meta">位姿 {{ status.current_fps || 0 }} fps</span>
+        <span class="bar-meta">原帧 {{ demoSnapshot?.raw_stream_fps || 0 }} fps · YOLO {{ status.detect_fps || 0 }} fps</span>
+        <!-- 实时链路（2026-11-26 Task-01）：直连 8001 / 同源代理。降级必须可观测。 -->
+        <span class="bar-meta link-badge" :class="streamViaDirect ? 'link-badge--direct' : 'link-badge--proxy'"
+              :title="streamViaDirect
+                ? '视频流与状态轮询直连后端 8001，不经 Vite 代理'
+                : '直连后端不可达，已自动回退到同源代理（功能不受影响）'">
+          链路：{{ streamViaDirect ? '直连后端' : '同源代理' }}
+        </span>
+        <span class="bar-meta">行人 {{ status.pedestrian_count || 0 }}</span>
+        <!-- 手机识别入口：指向新 Canvas 识别页；后端以 --lan 启动时手机可在局域网打开。 -->
+        <a v-if="mobileUrl" class="bar-link" :class="{ 'bar-link--off': !lanReachable }"
+           :href="mobileUrl" target="_blank" rel="noopener" @click="onMobileClick">
+          手机识别窗口 ↗
+        </a>
         <span class="bar-meta" v-if="tlStats.total">
           红绿灯 检出{{ tlStats.total }} / 判色{{ tlStats.cnn + tlStats.hsv }}
           <b v-if="tlStats.none_dropped">· 拒识{{ tlStats.none_dropped }}</b>
@@ -30,6 +90,7 @@
           <el-option label="视频文件" value="file" />
           <el-option label="摄像头/流" value="stream" />
           <el-option label="本机摄像头" value="camera" />
+          <el-option label="CARLA 仿真" value="carla" />
         </el-select>
         <!-- ★2026-10-06 由 DSH 新增提示：用户反馈"管理端没有给我用来测试视频的入口"，
              其实入口就是这里 —— 但只写"绝对路径"太隐晦。现在明确告知：
@@ -37,7 +98,7 @@
         <!-- ⚠ 注意：v-if/v-else 必须成对写在**同一层**。
              第一版把 v-if 写在 tooltip 内部的 el-input 上、v-else 留在外面，
              Vue 编译器直接报 Invalid end tag（跨组件边界的条件链不合法）。 -->
-        <el-tooltip v-if="sourceKind !== 'camera'" placement="bottom" effect="dark" :show-after="200">
+        <el-tooltip v-if="sourceKind !== 'camera' && sourceKind !== 'carla'" placement="bottom" effect="dark" :show-after="200">
           <template #content>
             <div style="max-width:340px;line-height:1.75">
               <b>测试视频就填这里</b>：后端按<b>绝对路径</b>直接读原文件<br />
@@ -103,33 +164,26 @@
                 <span class="vc-type">{{ v.class_name_cn || v.class_name }}</span>
               </div>
               <div class="vc-metrics">
-                <span class="vc-speed" v-if="v.speed_px != null">{{ v.speed_px.toFixed(1) }}<i>px/s</i></span>
-                <span class="vc-speed muted" v-else>—</span>
+                <span class="vc-speedkm" v-if="v.speed_kmh != null && v.speed_confidence === 'calibrated'">
+                  <span class="vc-kmh">{{ v.speed_kmh }}<i>km/h</i></span>
+                </span>
                 <span class="vc-dir">{{ dirCn(v.direction) }}</span>
               </div>
-              <!-- 真实车速 + 可信度（2026-10-03 由 DSH 新增；数据来自后端 speed_calibration） -->
-              <div class="vc-speedkm" v-if="v.speed_kmh != null">
-                <span class="vc-kmh">{{ v.speed_kmh }}<i>km/h</i></span>
-                <span class="vc-badge" :class="speedBadgeClass(v.speed_confidence)">
-                  {{ speedConfCn(v.speed_confidence) }}
-                </span>
-                <span class="vc-badge warn" v-if="v.speed_quality && v.speed_quality !== 'ok'">
-                  {{ v.speed_quality === 'sparse' ? '采样稀疏' : '轨迹断裂' }}
-                </span>
-              </div>
               <div class="vc-plate" v-if="v.plate">{{ v.plate }}</div>
-            </div>
-          </transition-group>
+            </div>          </transition-group>
         </div>
       </section>
 
       <!-- 中栏：视频处理效果 -->
       <section class="panel panel--center">
         <div class="video-wrap" ref="videoWrap">
-          <img :src="streamUrl" class="video-img" ref="videoImg" alt="实时检测画面"
+          <video v-if="directFileVideo" :key="nativeVideoUrl" :src="nativeVideoUrl"
+                 class="video-img source-video" ref="nativeVideo" autoplay muted loop playsinline
+                 @error="onStreamError" @loadedmetadata="onNativeVideoReady" />
+          <img v-else :src="streamUrl" class="video-img" ref="videoImg" alt="实时检测画面"
                @error="onStreamError" @load="onStreamLoad" />
-          <div v-if="!streamOk" class="video-mask">
-            <p>视频流未就绪</p>
+          <canvas ref="demoCanvas" class="demo-overlay-canvas" aria-hidden="true"></canvas>
+          <div v-if="!streamOk" class="video-mask">            <p>视频流未就绪</p>
             <p class="hint">请先选择数据源并点击「开始」</p>
           </div>
           <!-- 聚焦小窗（2026-10-04 由 DSH 二次改造，用户要求）：
@@ -154,12 +208,31 @@
                   @click="toggleFullscreen">
             <span v-if="!isFs">⛶</span><span v-else>✕</span>
           </button>
+          <!-- 手机扫码对照（2026-11-19）：手机打开的是**同一条** MJPEG 流，
+               但它是一张裸 <img>，没有 perspective/阴影 —— 用来对比"手机顺、
+               管理端卡"到底是流的问题还是页面渲染的问题。 -->
+          <button class="qr-btn" :title="showQr ? '收起二维码' : '手机扫码打开识别窗口'"
+                  @click="toggleQr">扫码</button>
+          <transition name="zoom">
+            <div v-if="showQr" class="qr-pop">
+              <div class="qr-pop-head">
+                <b>扫码进入同一识别窗口</b>
+                <span class="qr-pop-close" @click="showQr = false">✕</span>
+              </div>
+              <img :src="qrSrc" class="qr-pop-img" alt="手机端二维码" />
+              <div v-if="!lanReachable" class="qr-pop-warn">
+                后端当前只监听 127.0.0.1，手机连不上。<br />
+                用 <code>restart-backend.bat --lan</code> 重启后端。
+              </div>
+              <div class="qr-pop-url">{{ qrUrl || '—' }}</div>
+              <div class="qr-pop-hint">手机和管理端共用当前视频源及实时识别窗口。手机与电脑需在同一局域网，后端须以 <code>--lan</code> 启动。</div>
+            </div>
+          </transition>
           <div class="video-badge" v-if="status.running">
             <span class="rec-dot"></span> LIVE
           </div>
         </div>
       </section>
-
       <!-- 右栏：违规车辆（向中央倾斜） -->
       <section class="panel panel--right">
         <header class="panel-head">
@@ -189,7 +262,9 @@
               </div>
               <div class="vc-violation">{{ v.primary_violation }}</div>
               <div class="vc-metrics">
-                <span class="vc-speed" v-if="v.speed_px != null">{{ v.speed_px.toFixed(1) }}<i>px/s</i></span>
+                <span class="vc-speedkm" v-if="v.speed_kmh != null && v.speed_confidence === 'calibrated'">
+                  <span class="vc-kmh">{{ v.speed_kmh }}<i>km/h</i></span>
+                </span>
                 <span class="vc-dir">{{ dirCn(v.direction) }}</span>
                 <span class="vc-conf">{{ ((v.confidence || 0) * 100).toFixed(0) }}%</span>
               </div>
@@ -199,18 +274,32 @@
         </div>
       </section>
     </div>
-
+    <section class="world-state-below" aria-label="实时空间态势">
+      <WorldStatePanel :world-state="trafficState?.world_state || null" />
+    </section>
     <!-- ===== 控制台 ===== -->
     <div class="console">
       <div class="con-row">
         <span class="con-label">检测项</span>
         <el-checkbox v-for="t in typeList" :key="t.key" v-model="settings.enabled_types[t.key]"
                      :label="t.cn" size="small" @change="pushSettings" />
+        <span class="con-tip" style="margin-left:10px">
+          当前模型：{{ effectiveModelSequence.map(k => modelNameMap[k] || k).join(' / ') || '无' }}
+          （车辆感知常驻；其余模型随检测项联动）
+        </span>
+      </div>
+      <div class="con-row">
+        <span class="con-label">行人</span>
+        <el-checkbox v-model="settings.pedestrian_display" size="small" @change="pushSettings">
+          显示行人框
+        </el-checkbox>
+        <span class="con-tip">
+          不占额外模型（走车辆模型）。闯红灯判定：{{ pedRuleText }}
+        </span>
       </div>
       <div class="con-row">
         <span class="con-label">置信度门槛</span>
-        <el-slider v-model="confDefault" :min="0.3" :max="0.95" :step="0.05"
-                   style="width:260px" @change="pushSettings" show-input size="small" />
+        <el-slider v-model="confDefault" :min="0.3" :max="0.95" :step="0.05"                   style="width:260px" @change="pushSettings" show-input size="small" />
         <span class="con-tip">数值越高越保守，误报越少</span>
       </div>
       <div class="con-row">
@@ -414,15 +503,292 @@
 
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import api from '@/api'
+import api, { BACKEND_DIRECT_URL, getRealtimeStatus, getRealtimeVehicles, getRealtimeTrafficState, getCarlaStatus, connectCarla, setRealtimeSource } from '@/api'
 import CalibrationPanel from './CalibrationPanel.vue'
+import WorldStatePanel from '@/components/WorldStatePanel.vue'
 
+const router = useRouter()
 const API_BASE = import.meta.env.VITE_API_BASE || ''
-const streamUrl = ref((API_BASE || '') + '/api/realtime/stream?_=' + Date.now())
+// ============================================================================
+// 实时链路（2026-11-26 Task-01）
+//
+// 统一为：视频流 + status/vehicles 高频轮询 → 直连后端 8001；
+// 违规推送 WebSocket 本来就走直连（Vite 代理没开 ws:true）。
+// 依据（真实检测负载实测，40 轮）：经代理 status p95 23.9ms / vehicles 20.2ms，
+// 直连分别 12.7ms / 11.9ms；且 MJPEG 每帧约 84KB 持续经 Node 代理转发。
+// 直连不可达时（远程/HTTPS 部署，或后端只绑 127.0.0.1 而页面用局域网 IP 打开）
+// 自动回退同源一次，功能不退化；状态条会显示当前链路，降级可观测。
+// ============================================================================
+const STREAM_PATH = '/api/realtime/demo/raw'
+const streamBase = ref(BACKEND_DIRECT_URL)
+const streamViaDirect = computed(() => streamBase.value === BACKEND_DIRECT_URL)
+let streamFallbackTried = false
+
+function buildStreamUrl() {
+  return (streamBase.value || '') + STREAM_PATH + '?_=' + Date.now()
+}
+
+const streamUrl = ref(buildStreamUrl())
 const streamOk = ref(false)
+const demoCanvas = ref(null)
+const demoSnapshot = ref(null)
+const nativeVideo = ref(null)
+const nativeVideoUrl = ref(`${BACKEND_DIRECT_URL}/api/realtime/demo/source`)
+const directFileVideo = computed(() => demoSnapshot.value?.source_mode === 'file')
+let demoOverlayTimer = null
+let demoOverlayRaf = null
+let demoOverlayObserver = null
+let demoOverlayReceivedAt = 0
+let demoLastVisualFrameId = -1
+// 手机识别入口：二维码由后端 /api/demo/qr.png 现算，内容指向同一实时识别页。
+const showQr = ref(false)
+const qrSrc = ref('')
+const qrUrl = ref('')
+// 顶栏「手机识别窗口」与二维码复用后端 /api/demo/url 返回的局域网地址。
+const mobileUrl = ref('')
+// 后端是否真的在局域网上可达。false = 只绑了 127.0.0.1，手机连不上。
+// 2026-11-20：管理端「视频接入」坏掉就是因为这个 —— 二维码照给，但后端没开局域网。
+const lanReachable = ref(true)
+async function loadDemoUrl() {
+  try {
+    const r = await api.get('/demo/url')
+    mobileUrl.value = (r && r.url) || ''
+    lanReachable.value = !!(r && r.reachable)
+    qrUrl.value = mobileUrl.value
+  } catch (e) {
+    mobileUrl.value = ''
+    lanReachable.value = false
+  }
+}
+// 每次点击都先取最新地址（换网络后 IP 会变，挂载时缓存的 URL 会失效）
+async function onMobileClick(e) {
+  e.preventDefault()
+  const w = window.open('', '_blank')   // 先占住窗口，否则 await 后会被当成弹窗拦截
+  await loadDemoUrl()
+  if (w && lanReachable.value && mobileUrl.value) {
+    w.location.href = mobileUrl.value
+    return
+  }
+  if (w) w.close()
+  ElMessage.warning('后端只监听本机（127.0.0.1），手机连不上。请用 restart-backend.bat --lan 重启后端。')
+}
+async function toggleQr() {
+  showQr.value = !showQr.value
+  if (!showQr.value) return
+  qrSrc.value = `${API_BASE}/api/demo/qr.png?_=${Date.now()}`
+  await loadDemoUrl()
+}
+
+async function pollDemoOverlay() {
+  try {
+    const response = await fetch(`${streamBase.value}/api/realtime/demo/overlay`, { cache: 'no-store' })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const data = (await response.json()).data || {}
+    if (data.source_mode === 'file' && !nativeVideoUrl.value.includes(`source_epoch=${data.source_epoch}`)) {
+      nativeVideoUrl.value = `${BACKEND_DIRECT_URL}/api/realtime/demo/source?source_epoch=${data.source_epoch}`
+    }
+    const visualFrameId = Number(data.visual_frame_id ?? data.source_frame_id ?? -1)
+    if (visualFrameId !== demoLastVisualFrameId || !demoSnapshot.value) {
+      demoSnapshot.value = data
+      demoLastVisualFrameId = visualFrameId
+      demoOverlayReceivedAt = performance.now()
+    } else {
+      demoSnapshot.value = { ...demoSnapshot.value, ...data, objects: demoSnapshot.value.objects }
+    }
+    // 原生播放按 1x 走，后端媒体时间随处理能力推进；固定偏移会让框落到车后面。
+    // 小偏差用播放速率拉回，大偏差对齐一次。
+    if (data.source_mode === 'file' && nativeVideo.value && nativeVideo.value.readyState >= 2) {
+      const media = Number(data.visual_media_time)
+      if (Number.isFinite(media) && media >= 0) {
+        const drift = nativeVideo.value.currentTime - media
+        if (Math.abs(drift) > 1.2) {
+          nativeVideo.value.currentTime = media + 0.03
+          nativeVideo.value.play().catch(() => {})
+        } else {
+          const rate = Math.max(0.85, Math.min(1.15, 1 - drift * 0.15))
+          if (Math.abs(nativeVideo.value.playbackRate - rate) > 0.01) {
+            nativeVideo.value.playbackRate = rate
+          }
+        }
+      }
+    }
+  } catch (error) {
+    // Keep the last visible frame while the stream retries; status controls stay in the admin.
+  }
+}
+
+function onNativeVideoReady() {
+  const video = nativeVideo.value
+  const mediaTime = Number(demoSnapshot.value?.detection_media_time)
+  if (video && Number.isFinite(mediaTime) && mediaTime > 0 && Math.abs(video.currentTime - mediaTime) > 1) {
+    video.currentTime = mediaTime
+  }
+  streamOk.value = true
+  video?.play().catch(() => {})
+}
+
+function drawDemoOverlay() {
+  const canvas = demoCanvas.value
+  const snapshot = demoSnapshot.value
+  if (canvas && snapshot) {
+    const width = Number(snapshot.frame_width || 960)
+    const height = Number(snapshot.frame_height || 540)
+    const wrap = canvas.parentElement
+    const image = wrap?.querySelector('.video-img')
+    const wrapRect = wrap?.getBoundingClientRect()
+    const imageRect = image?.getBoundingClientRect()
+    const imageWidth = image?.videoWidth || image?.naturalWidth || width
+    const imageHeight = image?.videoHeight || image?.naturalHeight || height
+    const aspect = imageWidth / imageHeight
+    const availableWidth = imageRect?.width || wrapRect?.width || 1
+    const availableHeight = imageRect?.height || wrapRect?.height || 1
+    const displayWidth = Math.min(availableWidth, availableHeight * aspect)
+    const displayHeight = displayWidth / aspect
+    if (wrapRect && imageRect) {
+      canvas.style.inset = 'auto'
+      canvas.style.left = `${imageRect.left - wrapRect.left + (availableWidth - displayWidth) / 2}px`
+      canvas.style.top = `${imageRect.top - wrapRect.top + (availableHeight - displayHeight) / 2}px`
+      canvas.style.width = `${displayWidth}px`
+      canvas.style.height = `${displayHeight}px`
+    }
+    const rect = canvas.getBoundingClientRect()
+    const pixelRatio = Math.min(2, window.devicePixelRatio || 1)
+    const backingWidth = Math.max(1, Math.round(rect.width * pixelRatio))
+    const backingHeight = Math.max(1, Math.round(rect.height * pixelRatio))
+    if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
+      canvas.width = backingWidth
+      canvas.height = backingHeight
+    }
+    const ctx = canvas.getContext('2d')
+    ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0)
+    ctx.clearRect(0, 0, width, height)
+    const mediaTime = Number(snapshot.visual_media_time)
+    const maxAge = Number(snapshot.max_age_ms || 1800)
+    const interpolation = directFileVideo.value && nativeVideo.value && Number.isFinite(mediaTime)
+      ? Math.max(0, Math.min(maxAge / 1000, nativeVideo.value.currentTime - mediaTime))
+      : Math.min(100, Math.max(0, performance.now() - demoOverlayReceivedAt)) / 1000
+    for (const item of snapshot.objects || []) {
+      if (!Array.isArray(item.bbox) || item.detection_age_ms > maxAge) continue
+      const dx = Number(item.vx_px_s || 0) * interpolation
+      const dy = Number(item.vy_px_s || 0) * interpolation
+      const [x1, y1, x2, y2] = item.bbox
+      const detected = Number(item.detection_age_ms || 0) <= 220
+      const color = detected ? '#58e5a7' : '#55d9ee'
+      ctx.save()
+      ctx.strokeStyle = color
+      ctx.lineWidth = Math.max(2, width / 700)
+      ctx.setLineDash(detected ? [] : [width / 120, width / 180])
+      ctx.strokeRect(x1 + dx, y1 + dy, x2 - x1, y2 - y1)
+      ctx.setLineDash([])
+      const label = `${detected ? '检测' : '跟踪'} ID${item.track_id} ${Math.round(Number(item.confidence || 0) * 100)}%`
+      const fontSize = Math.max(15, width / 78)
+      ctx.font = `600 ${fontSize}px "Microsoft YaHei", sans-serif`
+      const pad = Math.max(6, fontSize * 0.35)
+      const labelY = Math.max(fontSize + 5, y1 + dy - 5)
+      ctx.fillStyle = detected ? '#0b5c47e8' : '#07576be8'
+      ctx.fillRect(x1 + dx, labelY - fontSize - pad, ctx.measureText(label).width + pad * 2, fontSize + pad * 1.5)
+      ctx.fillStyle = '#f4fffc'
+      ctx.fillText(label, x1 + dx + pad, labelY - pad * 0.35)
+      ctx.restore()
+    }
+  }
+  demoOverlayRaf = requestAnimationFrame(drawDemoOverlay)
+}
 
 const status = ref({})
+const trafficState = ref(null)
+const carlaStatus = ref(null)
+const carlaBusy = ref(false)
+const carlaTrafficBusy = ref(false)
+let carlaStatusTimer = null
+let trafficStateTimer = null
+function unwrapRealtimeResponse(response) {
+  const body = response?.data ?? response
+  return body?.data ?? body ?? null
+}
+const currentSourceLabel = computed(() => ({
+  camera: '实时摄像头', video: '视频/流回放', carla: 'CARLA 仿真',
+}[status.value?.source_type] || (status.value?.source_type || '状态未报告来源')))
+const carlaStateLabel = computed(() => {
+  if (carlaStatus.value?.unavailable) return '状态接口暂不可用'
+  if (carlaStatus.value?.connected) return `已连接${carlaStatus.value?.state ? ` · ${carlaStatus.value.state}` : ''}`
+  return carlaStatus.value ? '未连接' : '正在读取状态'
+})
+const trafficSummaryLabel = computed(() => {
+  if (!status.value?.running) return '检测未运行'
+  if (!trafficState.value) return '正在读取交通指标'
+  if (trafficState.value.flow_status === 'uncomputable') return '不可计算'
+  const flow = (trafficState.value.flow_counts || []).reduce((sum, row) => sum + (Number(row.count) || 0), 0)
+  const queueRows = trafficState.value.queue_metrics || []
+  const queued = queueRows.reduce((sum, row) => sum + (Number(row.vehicles) || 0), 0)
+  const statusLabel = trafficState.value.flow_status === 'ok' ? '有效' : '降级'
+  const queueLabel = queueRows.length ? `当前排队 ${queued} 辆` : '排队不可计算'
+  const delayCount = (trafficState.value.stop_time_metrics || []).reduce((sum, row) => sum + (Number(row.sample_count) || 0), 0)
+  return `${statusLabel} · 60 秒过线 ${flow} 辆 · ${queueLabel} · 停车样本 ${delayCount} 辆`
+})
+
+async function refreshCarlaStatus() {
+  try {
+    const response = await getCarlaStatus()
+    carlaStatus.value = unwrapRealtimeResponse(response)
+  } catch (error) {
+    carlaStatus.value = { unavailable: true, message: error?.message }
+  }
+}
+
+async function refreshTrafficState() {
+  try {
+    const response = await getRealtimeTrafficState()
+    trafficState.value = unwrapRealtimeResponse(response)
+  } catch (error) {
+    trafficState.value = { flow_status: 'uncomputable', reason: error?.message || '交通状态接口不可用' }
+  }
+}
+
+async function connectCarlaSession() {
+  carlaBusy.value = true
+  try {
+    const response = await connectCarla()
+    const data = unwrapRealtimeResponse(response) || {}
+    if (data.success === false) throw new Error(data.message || 'CARLA 连接失败')
+    await refreshCarlaStatus()
+    ElMessage.success(data.message || 'CARLA 已连接')
+  } catch (error) {
+    await refreshCarlaStatus()
+    ElMessage.error(error?.response?.data?.message || error?.message || 'CARLA 连接失败')
+  } finally {
+    carlaBusy.value = false
+  }
+}
+
+async function spawnCarlaTraffic() {
+  carlaTrafficBusy.value = true
+  try {
+    const response = await api.post('/realtime/carla/spawn', { vehicles: 12, walkers: 0 })
+    const result = unwrapRealtimeResponse(response)
+    const count = Number(result?.vehicle_count || result?.vehicle_ids?.length || 0)
+    if (!result?.success || count < 1) throw new Error(result?.message || '没有生成可用车辆')
+    ElMessage.success(`已生成 ${count} 辆 CARLA 动态车辆`)
+  } catch (error) {
+    ElMessage.error(error?.message || '生成 CARLA 车流失败')
+  } finally {
+    carlaTrafficBusy.value = false
+    refreshCarlaStatus()
+  }
+}
+// 行人闯红灯规则的**可读状态**（后端 /status.pedestrian_rule_status）。
+// 规则被禁用时必须说出来是"没标注斑马线"，而不是让用户以为"没人闯" —— 静默降级是红线。
+const PED_RULE_TEXT = {
+  ok: '无违规',
+  no_pedestrians: '画面中暂无行人',
+  active: '检测到闯红灯',
+  disabled_no_crosswalk: '未标注斑马线，判定已禁用',
+  disabled_no_light: '灯态未确认，判定已禁用'
+}
+const pedRuleText = computed(() =>
+  PED_RULE_TEXT[status.value?.pedestrian_rule_status] || '—')
 const tlStats = ref({})
 const vehicles = reactive({ clean: [], violators: [], traffic_lights: [] })
 const evidence = ref([])
@@ -450,6 +816,7 @@ const busy = ref(false)
 
 const settings = reactive({
   enabled_types: { wrong_way: true, red_light: true, illegal_parking: true, lane_departure: true, no_helmet: true, speeding: true },
+  pedestrian_display: true,
   cloud_consult: true,
   // ★事件级云端 AI 复核总开关（2026-10-06 由 DSH 新增，默认开=保持原行为）
   cloud_review: true,
@@ -464,6 +831,9 @@ const typeList = [
   { key: 'illegal_parking', cn: '违停' }, { key: 'lane_departure', cn: '压线' },
   { key: 'no_helmet', cn: '未戴头盔' }, { key: 'speeding', cn: '超速' },
 ]
+const modelNameMap = { vehicle: '车辆', traffic_light: '红绿灯', helmet: '头盔', lane: '车道线' }
+const effectiveModelSequence = ref(['vehicle', 'traffic_light', 'helmet', 'lane'])
+
 const confDefault = ref(0.65)
 const holdSec = ref(1.5)
 const cooldownSec = ref(8)
@@ -644,7 +1014,7 @@ let didAutoSync = false
 async function syncFromStatusOnce() {
   if (didAutoSync) return
   try {
-    const r = await api.get('/realtime/status')
+    const r = await getRealtimeStatus()
     const st = r?.data?.data || r?.data || {}
     const run = st.video_path || st.source_url || ''
     if (run) {
@@ -663,25 +1033,25 @@ const firstFrameUrl = computed(() =>
   `${API_BASE}/api/scene/first-frame?source=${encodeURIComponent(sourceValue.value)}&_=${Date.now()}`)
 const polygonPoints = computed(() => points.value.map(p => `${p[0]},${p[1]}`).join(' '))
 
-/** 灯态作用域 -> 中文（2026-10-06 由 DSH 新增）
- *  取值来自后端 realtime_detector._light_scope：
- *    roi      = 只统计人工标注 traffic_light_roi 内的灯（**唯一可信**）
- *    frame    = 未标注 ROI，退回"画面里任意一盏灯" → 闯红灯判定不可信
- *    roi_miss = 标了 ROI 但本帧 ROI 内没判出灯（不退回全画面，符合设计）
+/** 灯态来源 -> 中文。
+ * CARLA 使用仿真真值；真实视频/摄像头使用视觉识别。
  */
 const scopeCn = computed(() => ({
-  roi: '车道级(ROI)',
-  frame: '全画面未标定',
-  roi_miss: 'ROI内未检出',
+  roi: '车道级(视觉ROI)',
+  frame: '视觉识别·未标定',
+  roi_miss: '视觉ROI内未检出',
+  carla_sim: 'CARLA仿真真值',
+  carla_sim_unresolved: 'CARLA信号灯未定位',
+  carla_sim_unavailable: 'CARLA真值暂不可用',
 }[lightScope.value] || lightScope.value || '未启动'))
 
 const scopeTip = computed(() => ({
-  roi: '灯态取自人工标注的信号灯 ROI —— 受控方向正确，闯红灯判定可信。',
-  frame: '⚠ 未标注「信号灯 ROI」（或检测未启动，后端固定报 frame）：'
-       + '灯态会取画面里任意一盏灯（红>绿>黄），横向车道的红灯会被当成本方向的 —— '
-       + '实测每循环误报 5~7 次。请点右上角「测速标定/信号灯ROI」把受控方向那盏灯圈出来。',
-  roi_miss: '已标注 ROI，但本帧 ROI 内没判出灯（远处小灯偶发漏检）。'
-          + '按设计不退回全画面，因此本帧灯态可能为空。',
+  roi: '真实视频/摄像头：灯态取自人工标注的信号灯 ROI。',
+  frame: '真实视频/摄像头：未标注信号灯 ROI，视觉识别范围为全画面，判定可信度较低。',
+  roi_miss: '真实视频/摄像头：已标注 ROI，但本帧 ROI 内未识别到信号灯。',
+  carla_sim: 'CARLA：直接读取仿真世界中与受控进口关联的信号灯状态，不调用视觉红绿灯模型。',
+  carla_sim_unresolved: 'CARLA：暂时无法定位当前机位对应的受控信号灯；系统保持 unknown，不回退视觉猜测。',
+  carla_sim_unavailable: 'CARLA：仿真真值读取失败；系统保持 unknown，不回退视觉猜测。',
 }[status.value.traffic_light_scope] || ''))
 
 // 面板打开时才知道有没有标 ROI：从场景标注接口读一次（不阻塞主流程）
@@ -702,7 +1072,16 @@ function dirCn(d) {
 }
 
 function onStreamLoad() { streamOk.value = true }
-function onStreamError() { streamOk.value = false }
+function onStreamError() {
+  streamOk.value = false
+  // 直连失败 → 回退同源一次（Vite 代理 / 生产反向代理），避免"视频流未就绪"卡死。
+  // 只回退一次：同源也失败时保持未就绪，交给用户去看后端状态。
+  if (streamViaDirect.value && !streamFallbackTried) {
+    streamFallbackTried = true
+    streamBase.value = API_BASE
+    streamUrl.value = buildStreamUrl()
+  }
+}
 
 /** 测速可信度 -> 中文（2026-10-03 由 DSH 新增）
  *  后端 speed_calibration 的 confidence 取值：
@@ -727,12 +1106,22 @@ function speedBadgeClass(c) {
   return 'warn'
 }
 
+// 防重叠：上一拍尚未返回时不再发新请求（后端偶发变慢时避免请求堆积与乱序覆盖）。
+// pendingRefresh 让 WebSocket 推送触发的刷新不丢：在途这一轮结束后补跑一次。
+let polling = false
+let pendingRefresh = false
+let alive = true
+
 async function refresh() {
+  if (!alive) return
+  if (polling) { pendingRefresh = true; return }
+  polling = true
   try {
     const [s, v] = await Promise.all([
-      api.get('/realtime/status').catch(() => null),
-      api.get('/realtime/vehicles').catch(() => null),
+      getRealtimeStatus().catch(() => null),
+      getRealtimeVehicles().catch(() => null),
     ])
+    if (!alive) return
     if (s?.data?.data) {
       status.value = s.data.data
       tlStats.value = s.data.data.traffic_light_stats || {}
@@ -797,6 +1186,10 @@ async function refresh() {
       if (liveViolator && !zoomSnap.value) triggerZoom(liveViolator)
     }
   } catch (e) { /* 静默：轮询失败不打扰用户 */ }
+  finally {
+    polling = false
+    if (pendingRefresh) { pendingRefresh = false; refresh() }
+  }
 }
 
 /** 聚焦小窗：**直接裁切检测框区域**（2026-10-04 由 DSH 重写，用户要求）
@@ -893,22 +1286,52 @@ function onFsChange() {
 async function startDetection() {
   busy.value = true
   try {
-    const payload = {}
-    if (sourceKind.value === 'camera') payload.camera_index = Number(cameraIndex.value) || 0
-    else payload.video_path = sourceValue.value
-    const response = await api.post('/realtime/start', payload)
-    const result = response?.data
-    if (!result?.success) {
-      throw new Error(result?.message || '后端未确认启动成功')
+    const desiredSourceType = ['file', 'stream'].includes(sourceKind.value) ? 'video' : sourceKind.value
+    const desiredPath = desiredSourceType === 'video' ? String(sourceValue.value || '').trim() : ''
+    if (desiredSourceType === 'video' && !desiredPath) {
+      throw new Error(sourceKind.value === 'stream' ? '请填写网络视频流地址' : '请填写视频文件绝对路径')
     }
-    ElMessage.success('检测已启动')
-    streamUrl.value = (API_BASE || '') + '/api/realtime/stream?_=' + Date.now()
+    if (status.value?.running) {
+      const currentType = status.value?.source_type
+      const currentPath = status.value?.video_path || status.value?.source_url || ''
+      const sameSource = currentType === desiredSourceType &&
+        (desiredSourceType !== 'video' || normSrc(currentPath) === normSrc(desiredPath))
+      if (sameSource) throw new Error('当前选择的数据源已经在运行，无需重复启动')
+      const stopped = await api.post('/realtime/stop')
+      const stopData = stopped?.data?.data || stopped?.data || {}
+      if (stopData.success === false) throw new Error(stopData.message || '当前检测尚未完全停止，请稍后重试')
+    }
+    if (desiredSourceType === 'carla') {
+      const connection = await connectCarla()
+      const connectionData = connection?.data?.data || connection?.data || {}
+      if (connectionData.success === false || connectionData.connected === false) {
+        throw new Error(connectionData.message || 'CARLA 连接失败')
+      }
+    }
+    const switchPayload = { source_type: desiredSourceType }
+    if (desiredSourceType === 'video') switchPayload.video_path = desiredPath
+    if (desiredSourceType === 'camera') switchPayload.camera_index = Number(cameraIndex.value) || 0
+    const switched = await setRealtimeSource(switchPayload)
+    const switchData = switched?.data?.data || switched?.data || {}
+    if (switchData.success === false) throw new Error(switchData.message || '切换数据源失败')
+
+    const payload = {}
+    if (desiredSourceType === 'camera') payload.camera_index = Number(cameraIndex.value) || 0
+    else if (desiredSourceType === 'video') payload.video_path = desiredPath
+    const response = await api.post('/realtime/start', payload)
+    const result = response?.data?.data || response?.data || {}
+    if (result.success === false || result.data?.success === false) {
+      throw new Error(result.message || result.data?.message || '后端未确认启动成功')
+    }
+    ElMessage.success('数据源已切换，检测已启动')
+    streamUrl.value = buildStreamUrl()
     streamOk.value = false
   } catch (e) {
     ElMessage.error('启动失败：' + (e?.response?.data?.message || e?.response?.data?.detail || e.message))
-  } finally { busy.value = false }
+  } finally {
+    busy.value = false
+  }
 }
-
 async function stopDetection() {
   try { await api.post('/realtime/stop'); ElMessage.info('已停止') } catch (e) { /* ignore */ }
 }
@@ -927,16 +1350,20 @@ async function pushSettings() {
     //   后端侧本来是对的：`update_runtime_settings()` 只更新传入的字段。
     //
     // 现在这两个开关**只由各自的控件单独推送**（见 pushCloudReview / pushCloudConsult）。
-    await api.post('/realtime/settings', {
+    const response = await api.post('/realtime/settings', {
       enabled_types: settings.enabled_types,
       min_confidence: { _default: confDefault.value },
       hold_sec: holdSec.value,
       cooldown_sec: cooldownSec.value,
       display_mode: displayMode.value,
+      pedestrian_display: settings.pedestrian_display,
     })
+    const data = response?.data?.data || response?.data
+    if (Array.isArray(data?.effective_model_sequence)) {
+      effectiveModelSequence.value = data.effective_model_sequence
+    }
   } catch (e) { /* ignore */ }
 }
-
 /** 逐帧云端咨询开关（★2026-10-09 新增：与 cloud_review 拆开，各自单独推送） */
 async function pushCloudConsult() {
   try {
@@ -989,6 +1416,9 @@ async function loadSettings() {
     const d = r?.data?.data || r?.data
     if (d) {
       if (d.enabled_types) Object.assign(settings.enabled_types, d.enabled_types)
+      if (Array.isArray(d.effective_model_sequence)) {
+        effectiveModelSequence.value = d.effective_model_sequence
+      }
       // ★★2026-10-09 由 DSH 修复（fail-open）：原来写的是 `d.cloud_consult !== false`
       //   —— 字段**缺失**（后端异常/返回空对象）时会当成 true，于是界面显示"已开"，
       //   再叠加 pushSettings 的连带推送就真的把它打开了。
@@ -1288,10 +1718,20 @@ async function saveScene() {
 }
 
 onMounted(() => {
+  demoOverlayTimer = setInterval(pollDemoOverlay, 66)
+  pollDemoOverlay()
+  demoOverlayRaf = requestAnimationFrame(drawDemoOverlay)
+  demoOverlayObserver = new ResizeObserver(() => drawDemoOverlay())
+  if (videoWrap.value) demoOverlayObserver.observe(videoWrap.value)
   loadSettings()
   refresh()
+  refreshCarlaStatus()
+  refreshTrafficState()
+  carlaStatusTimer = setInterval(refreshCarlaStatus, 5000)
+  trafficStateTimer = setInterval(refreshTrafficState, 2000)
   loadEvidence()
   loadRoiState()          // 2026-10-06 由 DSH 新增：按钮上标出"信号灯 ROI 未标"
+  loadDemoUrl()           // 2026-11-19：顶栏「视频接入」地址
   // ★2026-10-09 由 DSH 新增：把输入框对齐到"后端正在跑的源"（只对齐一次）。
   // 这是"干掉硬编码默认源"后的配套动作 —— 否则用户每次刷新都要手打一遍长路径。
   syncFromStatusOnce()
@@ -1308,7 +1748,13 @@ onMounted(() => {
   document.addEventListener('fullscreenchange', onFsChange)
 })
 onUnmounted(() => {
+  alive = false
+  if (demoOverlayTimer) clearInterval(demoOverlayTimer)
+  if (demoOverlayRaf) cancelAnimationFrame(demoOverlayRaf)
+  if (demoOverlayObserver) demoOverlayObserver.disconnect()
   if (timer) clearInterval(timer)
+  if (carlaStatusTimer) clearInterval(carlaStatusTimer)
+  if (trafficStateTimer) clearInterval(trafficStateTimer)
   if (zoomTimer) clearTimeout(zoomTimer)
   closeViolationWs()
   document.removeEventListener('fullscreenchange', onFsChange)
@@ -1328,6 +1774,27 @@ onUnmounted(() => {
 .bar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .bar-title { font-weight: 600; color: var(--zt-text); }
 .bar-meta { font-size: 12px; color: var(--zt-text-muted); }
+/* 实时链路徽标（2026-11-26 Task-01）：直连=绿，回退=橙，降级一眼可见 */
+.link-badge {
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+}
+.link-badge--direct { color: var(--zt-success, #16A085); }
+.link-badge--proxy { color: #d98500; }
+/* 视频接入入口（2026-11-19） */
+.bar-link {
+  font-size: 12px; color: var(--zt-success, #16A085); text-decoration: none;
+  padding: 2px 9px; border: 1px solid currentColor; border-radius: 10px;
+  opacity: .85; transition: opacity .2s, background .2s;
+}
+.bar-link:hover { opacity: 1; background: rgba(22, 160, 133, .12); }
+.bar-link--off { opacity: .45; color: var(--zt-text-muted); border-color: currentColor; }
+.qr-pop-warn {
+  margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+  font-size: 11px; line-height: 1.7; color: #F08A6A;
+  background: rgba(229, 89, 52, .12); border: 1px solid rgba(229, 89, 52, .4);
+}
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .dot.on { background: var(--zt-success); box-shadow: 0 0 0 3px rgba(22,163,74,.18); }
 .dot.off { background: var(--zt-text-muted); }
@@ -1394,7 +1861,11 @@ onUnmounted(() => {
 .panel--right { transform: rotateY(-16deg) translateZ(-30px) scale(.97); transform-origin: left center; }
 .stage:hover .panel--left  { transform: rotateY(11deg) translateZ(-14px) scale(.985); }
 .stage:hover .panel--right { transform: rotateY(-11deg) translateZ(-14px) scale(.985); }
-.panel--center { transform: translateZ(36px); box-shadow: var(--zt-shadow-lg); }
+/* 2026-11-19：中间面板不再抬升（原 translateZ(36px)）。
+   视频每 40ms 换一张大图，挂在 perspective 里意味着每帧都要重新做 3D 投影
+   和阴影 —— 实测是管理端比手机端卡的主要来源之一。两侧仍保留倾斜，
+   中间的"浮起来"由更重的阴影补足，仍然是三栏层次。 */
+.panel--center { transform: none; will-change: auto; box-shadow: var(--zt-shadow-lg); }
 
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -1451,7 +1922,19 @@ onUnmounted(() => {
 
 /* ---------- 视频区 ---------- */
 .video-wrap { position: relative; background: #0B0D10; min-height: 300px; }
-.video-img { display: block; width: 100%; height: auto; }
+.video-img {
+  display: block; width: 100%; height: auto;
+  /* ★2026-11-19：把每 50ms 换一次的 MJPEG 大图提升为独立合成层。
+     父级 .panel--center 处在 perspective 里（translateZ(36px) + 大阴影），
+     不隔离的话每换一帧都要重绘/重投影整个面板 —— 手机端看同一路流不卡，
+     差别就在这里（手机页只有一张裸 <img>）。 */
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}
+.demo-overlay-canvas {
+  position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%;
+  pointer-events: none;
+}
 .video-mask {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 6px;
@@ -1477,6 +1960,30 @@ onUnmounted(() => {
   opacity: .55; transition: opacity .2s, background .2s, transform .2s;
 }
 .fs-btn:hover { opacity: 1; background: rgba(0,0,0,.72); transform: scale(1.06); }
+/* 手机扫码按钮 + 弹层（2026-11-19） */
+.qr-btn {
+  position: absolute; right: 10px; top: 8px; z-index: 6;
+  height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid rgba(255,255,255,.35);
+  background: rgba(0,0,0,.45); color: #fff; font-size: 12px; line-height: 1;
+  opacity: .6; transition: opacity .2s, background .2s;
+}
+.qr-btn:hover { opacity: 1; background: rgba(0,0,0,.72); }
+.qr-pop {
+  position: absolute; right: 10px; top: 42px; z-index: 8;
+  width: 240px; padding: 12px; border-radius: 10px;
+  background: rgba(12,20,32,.97); border: 1px solid rgba(255,255,255,.16);
+  box-shadow: 0 12px 32px rgba(0,0,0,.55); color: #DCE7F4;
+}
+.qr-pop-head { display: flex; align-items: center; justify-content: space-between;
+  font-size: 13px; margin-bottom: 8px; }
+.qr-pop-close { cursor: pointer; color: #8E9AAF; padding: 0 2px; }
+.qr-pop-close:hover { color: #fff; }
+.qr-pop-img { display: block; width: 100%; border-radius: 6px; background: #fff; }
+.qr-pop-url { margin-top: 8px; font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px; color: #16A085; word-break: break-all; }
+.qr-pop-hint { margin-top: 6px; font-size: 11px; line-height: 1.6; color: #8E9AAF; }
+.qr-pop-hint code { color: #E8ECF4; background: rgba(255,255,255,.08); padding: 0 3px; border-radius: 3px; }
 /* 全屏时让视频铺满并保持比例 */
 .video-wrap:fullscreen { background: #000; display: flex; align-items: center; justify-content: center; }
 .video-wrap:fullscreen .video-img { width: 100%; height: 100%; object-fit: contain; }
@@ -1586,4 +2093,266 @@ onUnmounted(() => {
   .stage { grid-template-columns: 1fr; perspective: none; }
   .panel--left, .panel--right, .panel--center { transform: none; }
 }
+
+/* 监控工作台视觉强化：控制区、视频舞台与告警区形成清晰层级 */
+.live-page {
+  gap: 14px;
+}
+
+.live-bar {
+  padding: 11px 15px;
+  border-radius: 12px;
+  border-color: #dfe6ef;
+  background: linear-gradient(115deg, #ffffff 0%, #f9fbfe 100%);
+  box-shadow: 0 2px 8px rgba(16, 24, 40, .045);
+}
+
+.bar-title {
+  font-size: 14px;
+  letter-spacing: .01em;
+}
+
+.bar-meta {
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #f3f6fa;
+  color: #66758a;
+  font-variant-numeric: tabular-nums;
+}
+
+.dot.on {
+  box-shadow: 0 0 0 4px rgba(22, 163, 74, .12), 0 0 12px rgba(22, 163, 74, .22);
+}
+
+.src-bar {
+  padding: 9px 10px 2px;
+  border-top: 1px solid #edf0f4;
+  border-radius: 0 0 8px 8px;
+}
+
+.src-bar.bad {
+  padding: 9px 10px;
+  border: 1px solid rgba(220, 38, 38, .2);
+  border-radius: 8px;
+  background: #fff6f5;
+}
+
+.stage {
+  gap: 22px;
+}
+
+.panel {
+  border-color: #dfe5ed;
+  box-shadow: 0 5px 18px rgba(16, 24, 40, .07);
+}
+
+.panel-head {
+  min-height: 42px;
+  padding: 9px 13px;
+}
+
+.ph-title {
+  letter-spacing: .02em;
+}
+
+@media (max-width: 1280px) {
+  .live-page { padding: 4px 0; }
+  .live-bar { align-items: flex-start; }
+}
+
+/* COMMAND CENTER REFINE — flatter, calmer, more legible operations surface */
+.stage {
+  perspective: none;
+  grid-template-columns: minmax(210px, .82fr) minmax(420px, 2.15fr) minmax(230px, .9fr);
+  gap: 16px;
+}
+.panel,
+.panel--left,
+.panel--right,
+.panel--center,
+.stage:hover .panel--left,
+.stage:hover .panel--right {
+  transform: none;
+  will-change: auto;
+}
+.panel {
+  border-radius: 14px;
+  border-color: #dce4ee;
+  box-shadow: 0 8px 26px rgba(15, 35, 65, .075);
+}
+.panel--center {
+  border: 1px solid #26364a;
+  background: #101a28;
+  box-shadow: 0 14px 34px rgba(10, 25, 45, .18);
+}
+.panel-head {
+  min-height: 48px;
+  padding: 11px 14px;
+  background: linear-gradient(180deg, #fbfcfe, #f4f7fb);
+}
+.ph-title {
+  color: #33445b;
+  font-size: 13px;
+  font-weight: 700;
+}
+.ph-count {
+  min-width: 28px;
+  text-align: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(22, 163, 74, .09);
+}
+.ph-count.danger {
+  background: rgba(220, 38, 38, .09);
+}
+.panel-body {
+  max-height: 520px;
+  padding: 11px;
+  gap: 9px;
+}
+.vcard {
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid #e7edf4;
+  border-left-width: 3px;
+  box-shadow: 0 2px 5px rgba(15, 35, 65, .025);
+}
+.vcard--bad {
+  background: linear-gradient(110deg, #fff7f6, #fff);
+  border-color: #f3d9d7;
+  border-left-color: #dc4444;
+}
+.vcard--ok { border-left-color: #20a46b; }
+.video-wrap {
+  min-height: 360px;
+  background: radial-gradient(ellipse at center, #1b2b3e 0%, #0a111b 78%);
+}
+.video-img { min-height: 360px; object-fit: contain; }
+.video-mask {
+  background: radial-gradient(ellipse at center, #1b2b3e 0%, #0a111b 78%);
+}
+.video-badge {
+  top: 13px; left: 13px;
+  padding: 5px 10px;
+  border: 1px solid rgba(255,255,255,.22);
+  border-radius: 5px;
+  letter-spacing: .12em;
+}
+.console {
+  padding: 14px 16px;
+  border-radius: 13px;
+  border-color: #dce4ee;
+  box-shadow: 0 4px 16px rgba(15, 35, 65, .04);
+}
+.con-row {
+  min-height: 34px;
+  padding-bottom: 5px;
+}
+.con-row + .con-row {
+  border-top: 1px solid #edf1f5;
+  padding-top: 8px;
+}
+.con-label {
+  color: #43536a;
+  font-weight: 650;
+}
+.wall {
+  padding: 14px 16px 16px;
+  border-radius: 13px;
+  border-color: #dce4ee;
+  box-shadow: 0 4px 16px rgba(15, 35, 65, .04);
+}
+.wall-head {
+  min-height: 30px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #edf1f5;
+}
+.wall-title { font-size: 14px; color: #26364a; }
+.shot {
+  border-radius: 9px;
+  background: #f7f9fc;
+  transition: transform .2s ease, box-shadow .2s ease;
+}
+.shot:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 18px rgba(15, 35, 65, .12);
+}
+@media (max-width: 1280px) {
+  .stage {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .panel--left, .panel--right, .panel--center { transform: none; }
+  .panel-body { max-height: 320px; }
+}
+@media (max-width: 720px) {
+  .live-bar { padding: 10px; }
+  .con-row { align-items: flex-start; }
+  .wall-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel, .vcard, .shot, .fs-btn { transition: none !important; animation: none !important; }
+}
+
+/* Dedicated monitoring console: dark, immersive and clearly separated from admin workflows */
+.live-page { margin:-28px -34px -40px; min-height:100%; padding:25px 28px 36px; gap:16px; color:#dce7f4; background:radial-gradient(ellipse at 52% -12%,rgba(47,93,145,.28),transparent 42%),linear-gradient(180deg,#0c1726 0%,#0a1320 100%); }
+.live-intro { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:2px 2px 4px; }
+.live-intro__kicker { display:flex; align-items:center; gap:8px; margin-bottom:7px; color:#8eaed0; font-size:10px; font-weight:750; letter-spacing:.1em; }
+.live-intro__kicker i { width:4px; height:4px; border-radius:50%; background:#79a8da; }
+.live-intro h1 { margin:0; color:#f4f8fd; font-size:23px; font-weight:750; letter-spacing:-.035em; }
+.live-intro p { margin:6px 0 0; color:#8fa2b8; font-size:11px; }
+.live-intro__state { display:flex; align-items:center; gap:9px; padding:9px 13px; border:1px solid rgba(164,190,220,.18); border-radius:9px; color:#aebed0; background:rgba(255,255,255,.035); font-size:11px; white-space:nowrap; }
+.live-intro__state.is-running { color:#9de0bf; border-color:rgba(67,181,128,.28); background:rgba(32,135,91,.1); }
+.live-bar { padding:13px 15px; border:1px solid #29394d; border-radius:12px; background:#121f30; box-shadow:0 8px 22px rgba(0,0,0,.16); }
+.bar-title { color:#eaf1f9; }
+.bar-meta { color:#a2b2c5; background:#1a2a3d; }
+.src-bar { color:#a9bacd; border-top-color:#2a3a4d; }
+.src-bar .src-path { color:#d5e3f3; background:#1b2b3e; }
+.stage { grid-template-columns:minmax(180px,.7fr) minmax(700px,2.3fr) minmax(200px,.75fr); gap:14px; align-items:stretch; perspective:none; }.stage { grid-template-columns:minmax(220px,.82fr) minmax(440px,2.15fr) minmax(240px,.9fr); gap:14px; align-items:stretch; perspective:none; }
+.panel, .panel--left, .panel--right, .panel--center, .stage:hover .panel--left, .stage:hover .panel--right { transform:none; will-change:auto; border:1px solid #29394d; border-radius:13px; background:#121f30; box-shadow:0 12px 28px rgba(0,0,0,.17); }
+.panel--center { overflow:hidden; border-color:#31455e; background:#080f19; }
+.panel--center { overflow:hidden; border-color:#31455e; background:#080f19; }
+.panel--center .video-wrap { min-width:0; min-height:390px; }
+.panel--center .video-img { min-height:390px; }
+.world-state-below { min-width:0; }
+.panel-head { min-height:46px; padding:11px 14px; border-bottom-color:#29394d; background:#17263a; }.ph-title { color:#dce7f4; }
+.ph-count { color:#7bd4a7; background:rgba(52,190,125,.1); }
+.ph-count.danger { color:#ff9696; background:rgba(226,78,78,.12); }
+.panel-body { max-height:570px; padding:10px; gap:8px; background:#101c2b; }
+.vcard { padding:10px 11px; border-color:#2b3b4f; border-radius:9px; background:#172538; box-shadow:none; }
+.vcard--ok { border-left-color:#47b982; }
+.vcard--bad { border-color:#633d47; border-left-color:#e25f68; background:linear-gradient(110deg,rgba(125,43,55,.26),rgba(33,35,48,.9)); }
+.vc-id { color:#edf4fc; }
+.vc-type, .vc-dir, .vc-speed { color:#9fb0c4; }
+.vc-kmh { color:#f0f5fb; }
+.empty { color:#8498ae; }
+.video-wrap { min-height:390px; background:radial-gradient(ellipse at center,#1a2c42 0%,#070e17 78%); }
+.video-img { min-height:390px; object-fit:contain; }
+.video-mask { color:#a4b4c7; background:radial-gradient(ellipse at center,#1a2c42 0%,#070e17 78%); }
+.video-mask .hint { color:#70869e; }
+.console, .wall { border:1px solid #29394d; border-radius:12px; color:#dce7f4; background:#121f30; box-shadow:0 8px 22px rgba(0,0,0,.12); }
+.con-label, .con-tip, .wall-sub { color:#93a7bd; }
+.con-row + .con-row, .wall-head { border-color:#29394d; }
+.wall-title { color:#e2ebf5; }
+.shot { border-color:#34465d; background:#18283c; }
+.shot:hover { box-shadow:0 8px 18px rgba(0,0,0,.25); }
+.live-page :deep(.el-input__wrapper), .live-page :deep(.el-select__wrapper) { background:#1a2a3e; box-shadow:0 0 0 1px #34475f inset; }
+.live-page :deep(.el-input__inner), .live-page :deep(.el-select__placeholder), .live-page :deep(.el-select__selected-item) { color:#e1eaf5; }
+.live-page :deep(.el-button:not(.el-button--primary)) { color:#d1deed; border-color:#3b4e65; background:#1a2a3e; }
+.live-page :deep(.el-button:not(.el-button--primary):hover) { color:#fff; border-color:#6487b0; background:#223850; }
+@media (max-width:1280px) { .stage { grid-template-columns:minmax(0,1fr); } .panel-body { max-height:330px; } }
+@media (min-width:821px) and (max-width:1100px) { .live-page { margin:-22px -22px -40px; padding:22px; } }@media (max-width:820px) { .live-page { margin:-18px -16px -26px; padding:18px 16px 26px; } .live-intro { align-items:flex-start; flex-direction:column; } .live-intro__state { align-self:flex-start; } }
+.runtime-context { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); overflow:hidden; border:1px solid #29394d; border-radius:12px; background:#121f30; box-shadow:0 8px 22px rgba(0,0,0,.12); }
+.runtime-context > div { display:flex; min-width:0; flex-direction:column; align-items:flex-start; gap:5px; padding:13px 15px; }
+.runtime-context > div + div { border-left:1px solid #29394d; }
+.runtime-context__label { color:#8fa5bd; font-size:10px; font-weight:700; letter-spacing:.04em; }
+.runtime-context strong { color:#e2ebf5; font-size:12px; line-height:1.5; }
+.runtime-context__hint { color:#778da5; font-size:10px; line-height:1.5; }
+.runtime-context__carla { flex-direction:column !important; align-items:stretch !important; justify-content:flex-start; gap:8px !important; }
+.runtime-context__twin { flex-direction:row !important; align-items:center !important; justify-content:space-between; gap:8px !important; }
+.runtime-context__carla > div, .runtime-context__twin > div { display:flex; min-width:0; flex-direction:column; gap:5px; }
+.runtime-context__carla-actions { display:flex; gap:6px; }
+.runtime-context__carla-actions :deep(.el-button) { flex:1; min-width:0; margin-left:0; }
+@media (max-width:1180px) { .runtime-context { grid-template-columns:repeat(2,minmax(0,1fr)); } .runtime-context > div:nth-child(3) { border-left:0; border-top:1px solid #29394d; } .runtime-context > div:nth-child(4) { border-top:1px solid #29394d; } }
+@media (max-width:620px) { .runtime-context { grid-template-columns:minmax(0,1fr); } .runtime-context > div + div, .runtime-context > div:nth-child(3), .runtime-context > div:nth-child(4) { border-left:0; border-top:1px solid #29394d; } }
 </style>

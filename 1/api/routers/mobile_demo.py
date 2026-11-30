@@ -24,7 +24,7 @@ from collections import deque
 from typing import Optional
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, RedirectResponse
 from pydantic import BaseModel
 
 router = APIRouter(tags=["手机扫码演示"])
@@ -46,6 +46,29 @@ def _lan_ip() -> str:
         return s.getsockname()[0]
     except Exception:
         return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def _lan_reachable(port: int) -> bool:
+    """后端是否真的在局域网上可达（而不是只绑了 127.0.0.1）。
+
+    ★2026-11-20 新增。背景：管理端的「视频接入」给出的是
+    http://{局域网IP}:8001/m，但 start-all/restart 默认只绑 127.0.0.1 ——
+    二维码照样生成、画面照样有，手机扫码却连不上，看上去就是"功能坏了"。
+    这里用一次本机自连来判断：绑 0.0.0.0 能连上自己的局域网 IP，绑 127 连不上。
+    前端据此把按钮标灰并说明原因，而不是给一个连不上的二维码。
+    """
+    ip = _lan_ip()
+    if ip == "127.0.0.1":
+        return False
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.4)
+    try:
+        s.connect((ip, int(port)))
+        return True
+    except Exception:
+        return False
     finally:
         s.close()
 
@@ -445,7 +468,7 @@ def demo_qr(request: Request):
     if not host:
         host = f"{_lan_ip()}:{request.url.port or 8001}"
 
-    url = f"http://{host}/m"
+    url = f"http://{host}/api/realtime/demo?entry=qr"
     img = qrcode.make(url, box_size=10, border=2)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -455,9 +478,17 @@ def demo_qr(request: Request):
 
 @router.get("/api/demo/url")
 def demo_url(request: Request):
-    """给前端/排查用：当前二维码指向的地址。"""
-    host = request.query_params.get("host") or f"{_lan_ip()}:{request.url.port or 8001}"
-    return {"url": f"http://{host}/m", "lan_ip": _lan_ip()}
+    """给前端/排查用：当前二维码指向的地址 + 手机是否真能连上。"""
+    port = int(request.url.port or 8001)
+    host = request.query_params.get("host") or f"{_lan_ip()}:{port}"
+    return {
+        "url": f"http://{host}/api/realtime/demo?entry=qr",
+        "lan_ip": _lan_ip(),
+        "port": port,
+        # 后端只绑 127.0.0.1 时为 False —— 手机扫码必然连不上，
+        # 前端要把这件事说出来，而不是发一个死链。
+        "reachable": _lan_reachable(port),
+    }
 
 
 @router.get("/m", response_class=HTMLResponse)
@@ -467,5 +498,5 @@ def mobile_page():
 
 @router.get("/demo", response_class=HTMLResponse)
 def screen_page(request: Request):
-    host = request.query_params.get("host") or f"{_lan_ip()}:{request.url.port or 8001}"
-    return HTMLResponse(SCREEN_HTML.replace("__URL__", f"http://{host}/m"))
+    """Retire the old upload-wall demo in favor of the live perception window."""
+    return RedirectResponse(url="/api/realtime/demo?entry=screen", status_code=307)

@@ -1,0 +1,37 @@
+{
+  "format": "carla_workshop_recipe_v1",
+  "title": "违规①闯红灯 · J23 路口",
+  "_说明": "车 0 无视红灯直穿停车线；车 1 后车守法停在线上做对照。机位是算出来的默认值，用户可改 camera 段。",
+  "_机位": "相机在停车线上游 (0,-68.4,14)，朝 -x 俯视，覆盖 x=0 到 -60 整段。改这里就行：location.x/y/z + rotation.pitch/yaw。",
+  "scene": "E:\\output\\1\\carla\\仿真输出\\违规_J23_两车.json",
+  "hide": [
+    { "action": "range", "label": "Vegetation", "radius": 60, "mode": "球体" }
+  ],
+  "camera": {
+    "fov": 90,
+    "transform": {
+      "location": { "x": 0.0, "y": -68.4, "z": 14.0 },
+      "rotation": { "pitch": -22.0, "yaw": 180.0, "roll": 0.0 }
+    }
+  },
+  "actions": [
+    { "t": 0.0, "do": "tl_durations", "green": 12, "yellow": 2, "red": 30 },
+    { "t": 0.2, "do": "log", "text": "① 两车就位，信号灯锁红 30 秒" },
+    { "t": 0.5, "do": "behavior", "vehicle": 0, "mode": "run_light" },
+    { "t": 0.5, "do": "behavior", "vehicle": 1, "mode": "obey" },
+    { "t": 0.8, "do": "log", "text": "② 前车（特斯拉）无视红灯直行；后车（Mini）在停止线前刹停" },
+    { "t": 8.0, "do": "log", "text": "③ 违规完成：前车已穿过停止线进入路口" }
+  ],
+  "record": {
+    "seconds": 10,
+    "fps": 20,
+    "resolution": "1280x720",
+    "out": "E:\\output\\1\\carla\\仿真输出\\违规01_闯红灯.mp4"
+  },
+  "cleanup": {
+    "restore_hidden": true,
+    "restore_traffic_lights": true,
+    "destroy_vehicles": true,
+    "restore_camera": true
+  }
+}

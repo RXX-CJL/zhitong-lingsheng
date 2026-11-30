@@ -65,3 +65,11 @@ E:\output\1\restart-backend.bat --lan
 ```
 
 **报"完成"之前必须拿得出证据**：命令输出、接口返回、画面截图，三选一。
+
+---
+
+## Graphify 工程知识索引
+
+跨模块任务开始前，除上面的三份工程文档外，先看 docs/AI_ENGINEERING_INDEX.md；查询方式和更新流程见 docs/AI_ENGINEERING_GUIDE.md。原始图谱位于 graphify-out/graph.json。
+
+注意：当前图谱是无向图，不能从 source/target 推断调用方向；INFERRED 关系需要源码核实。HTML 地图仅供人查看，Agent 应优先使用 Markdown 索引、Graphify CLI 和源码。

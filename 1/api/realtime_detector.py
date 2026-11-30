@@ -15,6 +15,7 @@ import time
 import threading
 import base64
 import os
+import sys
 import json
 import queue
 import numpy as np
@@ -30,6 +31,26 @@ from violation_rules import check_violations, ViolationRuleEngine, VIOLATION_TYP
 from cloud_collaborator import CloudCollaborator
 from config import Config
 from behavior_engine import BehaviorEngine, BEHAVIOR_TYPE_CN
+from carla_session import get_carla_session_coordinator
+from demo_visual_tracker import DemoVisualTracker
+
+# ★2026-11-28 P1：OpenCV 默认按 CPU 核数开线程（本机 32），多个 cv2 调用
+# 并发时会互相抢核（实测 4K→960 resize 从 2ms 涨到 33ms）。4 是折中：
+# 单次 resize 仍快，又不会和 torch/编码抢到线程爆炸。
+try:
+    cv2.setNumThreads(int(os.environ.get('CV2_THREADS', '4')))
+except Exception:
+    pass
+# 2026-11-28：**不要**改 torch 的线程数。实测把它压到 2 后，GPU 推理的
+# CPU 段（preprocess/NMS）反而从 ~35 ms 涨到 ~110 ms；torch 默认线程池
+# 在这台机器上是对的。需要时用环境变量 TORCH_THREADS 显式覆盖。
+try:
+    _torch_threads = int(os.environ.get('TORCH_THREADS', '0') or 0)
+    if _torch_threads > 0:
+        import torch as _torch
+        _torch.set_num_threads(_torch_threads)
+except Exception:
+    pass
 
 # ★2026-10-09 由 DSH 新增：红绿灯类名的**唯一权威名单**。
 # 历史 bug：检测侧（_collect_traffic_lights）与绘制侧（annotation_renderer
@@ -44,6 +65,47 @@ except Exception:                                  # 渲染器不可用时退回
         ("traffic light", "traffic_light", "red_light", "green_light",
          "yellow_light", "red", "green", "yellow",
          "traffic_light_red", "traffic_light_green", "traffic_light_yellow"))
+
+# ---------------------------------------------------------------------------
+# P0 观测辅助（2026-11-28）：版本/设备/OOM 必须能在 /status 里看见，
+# 否则"模型加载成功"和"实际跑在 CPU/已经 OOM"没法区分。
+# ---------------------------------------------------------------------------
+def _ultralytics_version():
+    try:
+        import ultralytics
+        return str(getattr(ultralytics, "__version__", ""))
+    except Exception:
+        return ""
+
+
+def _cuda_available():
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def _model_device_str():
+    try:
+        import image_recognizer as _ir
+        for _m in (getattr(_ir, "yolo_models", {}) or {}).values():
+            try:
+                return str(next(_m.model.parameters()).device)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return ""
+
+
+def _yolo_timing():
+    try:
+        import image_recognizer as _ir
+        return dict(getattr(_ir, "LAST_TIMING", {}) or {})
+    except Exception:
+        return {}
+
 
 # ---------------------------------------------------------------------------
 # 运行时设置（2026-10-03 由 DSH 新增）
@@ -63,6 +125,11 @@ RUNTIME_SETTINGS = {
         "wrong_way": 0.65, "red_light": 0.60, "speeding": 0.60,
         "_default": 0.65,
     },
+    # 行人框显示（2026-11-19 新增）。
+    #   行人**不是一个检测项**：它不占额外模型（走 vehicle 模型），
+    #   也不在 enabled_types 里。这个开关只控制"画面要不要画行人框"，
+    #   演示只讲车辆时可以关掉，避免满屏小框。
+    "pedestrian_display": True,
     # 时间维度（治理过报的关键参数）
     "hold_sec": float(os.environ.get("VIOLATION_HOLD_SEC", "1.5")),
     "cooldown_sec": float(os.environ.get("VIOLATION_COOLDOWN_SEC", "8")),
@@ -104,11 +171,34 @@ RUNTIME_SETTINGS = {
 }
 
 
+def get_effective_model_sequence(enabled_types=None, source_type=None):
+    """根据来源与启用能力推导模型；CARLA 使用仿真灯态，不调度视觉红绿灯模型。
+
+    2026-11-28：`SINGLE_MODEL=1`（默认）时不再单独调度 traffic_light 模型。
+    vehicle 模型本身就是同一套 COCO 权重，放行 `traffic light` 类后，
+    一次推理同时给出车辆与灯框；第二次全图推理实测纯属浪费 18~30 ms/帧。
+    """
+    enabled = enabled_types if isinstance(enabled_types, dict) else RUNTIME_SETTINGS.get("enabled_types", {})
+    sequence = ["vehicle"]
+    _single = str(os.environ.get("SINGLE_MODEL", "1")).strip().lower() not in (
+        "0", "false", "off", "no")
+    if (enabled.get("red_light", True)
+            and str(source_type or "").lower() != "carla"
+            and not _single):
+        sequence.append("traffic_light")
+    if enabled.get("no_helmet", True):
+        sequence.append("helmet")
+    if enabled.get("lane_departure", True):
+        sequence.append("lane")
+    return sequence
+
+
 def get_runtime_settings():
     """读取当前运行时设置（返回深拷贝，避免调用方误改）"""
     import copy
-    return copy.deepcopy(RUNTIME_SETTINGS)
-
+    result = copy.deepcopy(RUNTIME_SETTINGS)
+    result["effective_model_sequence"] = get_effective_model_sequence(result.get("enabled_types"))
+    return result
 
 # ---------------------------------------------------------------------------
 # ★★2026-10-10 由 DSH 新增：**运行时设置的持久化**（否则每次重启都会静默重置）
@@ -133,7 +223,7 @@ _RUNTIME_SETTINGS_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "output", "runtime_settings.json")
 _PERSIST_KEYS = ("cloud_review", "cloud_consult", "cloud_review_uncalibrated",
                  "display_mode", "hold_sec", "cooldown_sec", "loop_dedup_sec",
-                 "enabled_types", "min_confidence")
+                 "enabled_types", "min_confidence", "pedestrian_display")
 
 
 def _load_persisted_runtime_settings():
@@ -152,7 +242,8 @@ def _load_persisted_runtime_settings():
             if k not in data:
                 continue
             v = data[k]
-            if k in ("cloud_review", "cloud_consult", "cloud_review_uncalibrated"):
+            if k in ("cloud_review", "cloud_consult", "cloud_review_uncalibrated",
+                     "pedestrian_display"):
                 if isinstance(v, bool):
                     RUNTIME_SETTINGS[k] = v
                     applied.append(k)
@@ -217,6 +308,7 @@ def update_runtime_settings(patch: dict):
         for k, v in patch["enabled_types"].items():
             if k in _ALL_VIOLATION_TYPES:
                 RUNTIME_SETTINGS["enabled_types"][k] = bool(v)
+        # enabled_types 同时驱动实时模型调度；下一帧立即按新序列推理。
     if isinstance(patch.get("min_confidence"), dict):
         for k, v in patch["min_confidence"].items():
             try:
@@ -231,6 +323,10 @@ def update_runtime_settings(patch: dict):
                 RUNTIME_SETTINGS[k] = max(0.0, float(patch[k]))
             except (TypeError, ValueError):
                 pass
+    if "pedestrian_display" in patch:
+        # 行人框显示开关（2026-11-19）。关掉后下一帧起连检测框都不画，
+        # 也不产生 pedestrians —— 行为规则自然也就不会判。
+        RUNTIME_SETTINGS["pedestrian_display"] = bool(patch["pedestrian_display"])
     if "cloud_consult" in patch:
         RUNTIME_SETTINGS["cloud_consult"] = bool(patch["cloud_consult"])
     if "cloud_review" in patch:
@@ -254,7 +350,7 @@ def update_runtime_settings(patch: dict):
     #   （原来只存在内存里，重启即回到默认 True，是"开关自己打开"的根本原因）
     _persist_runtime_settings()
     return get_runtime_settings()
-from vehicle_tracker import VehicleTracker
+from vehicle_tracker import VehicleTracker, VEHICLE_CLASSES
 from multi_frame_validator import MultiFrameValidator, FPSMonitor
 # GPT 升级 M06: 循环缓存 + 事件引擎 + 证据链
 from circular_frame_buffer import CircularFrameBuffer
@@ -270,11 +366,32 @@ class RealtimeViolationDetector:
     def __init__(self):
         self.cap = None
         self.running = False
+        self._detection_thread = None
         self.processing = False
         self.cloud_collaborator = CloudCollaborator()
         self.violation_engine = ViolationRuleEngine()
         self.behavior_engine = BehaviorEngine()
         self.vehicle_tracker = VehicleTracker(use_bytetrack=True)   # 2026-10-03 由 DSH 启用 ByteTrack（原为 False，降级质心追踪）
+        # ★2026-11-19：行人独立跟踪。
+        #   COCO 的 person 本来就在检测结果里（TRAFFIC_CLASS_WHITELIST 允许），
+        #   但 vehicle_tracker 的 VEHICLE_CLASSES 只有 5 类车，person 在进
+        #   tracker 前就被丢掉 -> scene_config 没有 pedestrians ->
+        #   behavior_engine 的 pedestrian_crossing 永远 skipped: no_pedestrians
+        #   （docs/BEHAVIOR_RULES.md 记录历史库 1844 条里 pedestrians 为 0 条）。
+        #   用**独立实例**而不是把 person 塞进 VEHICLE_CLASSES：后者会把行人
+        #   算进车辆列表、测速和流量统计。
+        #   关闭方式：PEDESTRIAN_ENABLED=0。
+        self._pedestrian_enabled = str(
+            os.environ.get('PEDESTRIAN_ENABLED', '1')).lower() not in ('0', 'false', 'off')
+        self.pedestrian_tracker = (VehicleTracker(use_bytetrack=True,
+                                                  classes={'person', 'pedestrian'})
+                                   if self._pedestrian_enabled else None)
+        self.tracked_pedestrians = {}
+        # 行人闯红灯规则的状态（可观测：为什么没判，一眼能看到）
+        self._ped_rule_status = 'ok'        # ok / no_pedestrians / disabled_no_crosswalk
+                                            # / disabled_no_light / active
+        self._ped_violation_count = 0
+        self._ped_viol_last_ts = 0.0
         self.current_frame = None
         self.last_process_time = 0
         self.frame_count = 0
@@ -291,7 +408,8 @@ class RealtimeViolationDetector:
         # M17: 数据源类型（camera / video / carla）与 CARLA 实例
         self.source_type = "camera"
         self.carla_source = None
-        # ★2026-11-07 由 DSH 新增：记住当前视频源路径。
+        self._carla_auto_violator_attempted = False
+        self._last_carla_processed_frame = None        # ★2026-11-07 由 DSH 新增：记住当前视频源路径。
         #
         # 为什么需要（实测事故）：
         #   `POST /source {source_type:video, video_path:X}` 会调 start_camera(video_path=X)
@@ -314,8 +432,73 @@ class RealtimeViolationDetector:
         self.loop_thread.start()
         self.lock = threading.RLock()
         self.process_lock = threading.Lock()
+        # ---- 显示渲染线程的状态（2026-11-19 新增）----
+        # 见 _display_loop 的注释：推理与显示早已解耦，卡的是"每帧现场画框+编码"。
+        # 这里把渲染独立成固定节拍线程，只发布一份 JPEG 给所有 MJPEG 客户端。
+        # MJPEG 是全客户端共享的压缩帧；默认 15fps，避免高分辨率 JPEG 编码和无线带宽互相挤占。
+        self._display_fps_target = float(os.environ.get('DISPLAY_FPS', '15') or 15)
+        self._display_lock = threading.Lock()      # 只保护 bytes/seq 的发布，不做重活
+        self._display_jpeg = b''
+        self._display_frame_id = -1                # -1 = 需要重画一次（启动/停止时置回）
+        self._display_seq = 0
+        self._display_fps = 0.0                    # 渲染线程实测帧率（1 秒窗口）
+        self._display_stats = {}                   # 分段耗时：draw / resize / encode
+        self._display_thread = None
+        self._display_start_lock = threading.Lock()  # 防止并发起出两个渲染线程
+        # 轻量演示页使用独立的原帧 JPEG 缓存，避免启动服务端画框/中文渲染链路。
+        self._demo_raw_lock = threading.Lock()
+        self._demo_raw_frame_id = None
+        self._demo_raw_epoch = 0
+        self._demo_raw_seq = 0
+        self._demo_raw_jpeg = b''
+        self._demo_raw_encode_times = deque(maxlen=30)
+        self._demo_raw_fps = 0.0
+        self._demo_track_motion = {}
+        # 低检测帧率下（2~3 秒一次检测），展示轨迹必须活到下一次检测到达，
+        # 否则每轮都会出现 1 秒以上的“有车无框”。1.8 秒是之前在检测 ~4fps 时
+        # 的余量，现在由环境变量控制，默认 3.2 秒。
+        try:
+            _demo_max_age = float(os.environ.get('DEMO_TRACK_MAX_AGE_S', '3.2'))
+        except (TypeError, ValueError):
+            _demo_max_age = 3.2
+        self._demo_visual_tracker = DemoVisualTracker(max_age_seconds=_demo_max_age)
+        # ---- 2026-11-28 P1：观测与负载隔离 ----
+        # 采集句柄专用锁：read/grab 只和 start/stop 争，不和 overlay/证据抢 self.lock。
+        self._cap_lock = threading.RLock()
+        # 事件视频编码串行化：同一时刻最多一个 4K 编码任务。
+        self._encode_sem = threading.Semaphore(1)
+        # 违规证据链单 worker（4K 画框/JPEG/落库都移出感知线程）。
+        self._evidence_queue = queue.Queue(maxsize=8)
+        self._evidence_worker = None
+        self._evidence_worker_lock = threading.Lock()
+        # ★2026-11-28 P1：持久检测线程 + 单槽最新帧队列。
+        #   每帧新建线程会让每次推理都付一遍 CUDA/cuBLAS 线程初始化（+80 ms）。
+        self._detect_queue = queue.Queue(maxsize=1)
+        self._detect_worker = None
+        self._detect_worker_lock = threading.Lock()
+        # 显示用的只读快照（tracker 输出 + 速度/年龄），overlay 不再拿 tracker 锁。
+        self._display_objects = []
+        # 分阶段耗时（P0）
+        self._stage = {}
+        self._frames_dropped = 0
+        self._lock_hold_ms = 0.0
+        self._grabs_last = 0
+        self._loop_epoch = 0
+        self._oom_count = 0
+        self._source_fps = float(getattr(self, '_source_fps', 0) or 0)
+        self.demo_mode = str(os.environ.get('DEMO_MODE', '1')).strip().lower() not in (
+            '0', 'false', 'off', 'no')
+        self._last_detection_frame_id = None
+        self._last_detection_completed_at = None
+        self._last_detection_captured_at = None
+        self._last_detection_media_time = None
+        self._last_visual_media_time = None
+        self._last_detection_frame_size = None
         self.scene_config = {}
         self.tracked_vehicles = {}
+        self._live_traffic_state = None
+        self._last_traffic_state = None
+        self._live_traffic_error = None
         # 标注渲染所需数据（2026-10-02 由 DSH 新增）
         # _last_violations: 最近一帧违规列表（供画红框 + 显示违规类型）
         # _last_traffic_lights: 最近一帧红绿灯框+颜色（HSV 判定）
@@ -389,7 +572,16 @@ class RealtimeViolationDetector:
         self.cloud_completed = 0      # 完成数
         self.cloud_failed = 0         # 失败数
         self._last_cloud_result = None
-        self.multi_validator = MultiFrameValidator(window_size=10, confirm_threshold=5)
+        # ★2026-11-28：窗口是**帧数**。检测从 0.6 fps 提到 12 fps 后，原来的
+        #   10 帧确认窗会从 ~16.7 s 变成 0.83 s，直接把判罚语义改快 20 倍。
+        #   这里按 12 fps × 2 s 换算成 24 帧（confirm 12 帧 = 1 s），保持
+        #   改造前的"持续一段时间才算数"语义。真正的 media_time 秒制见 P2。
+        try:
+            _mf_window = max(10, int(round(float(Config.FRAME_RATE) * 2.0)))
+        except Exception:
+            _mf_window = 10
+        self.multi_validator = MultiFrameValidator(
+            window_size=_mf_window, confirm_threshold=max(5, _mf_window // 2))
         self.fps_monitor = FPSMonitor(window_size=30)
         # GPT 升级 M06: 循环缓存 + 事件引擎（叠加层，不影响现有逻辑）
         self.frame_buffer = self._init_frame_buffer()
@@ -716,6 +908,12 @@ class RealtimeViolationDetector:
                 self._source_is_file = (kind == "file")
                 self._source_url = norm if kind == "stream" else None
                 self._source_path = norm if kind == "file" else None
+                # 新源：媒体时间/帧号锚点必须重来，否则拿上一轮的位置算落后会乱跳。
+                self._video_sync_wall = None
+                self._video_sync_media = None
+                self._video_sync_frame = None
+                self._video_pos_frame = None
+                self._last_visual_media_time = None
                 # ★2026-10-09 由 DSH 新增：记录该源的场景标注文件路径，
                 # 供热重载比对 mtime（见 _scene_config_path / _maybe_reload_scene_annotation）。
                 # 必须在**源就绪时**算一次：video_key() 用原始字符串算 sha1，
@@ -845,6 +1043,11 @@ class RealtimeViolationDetector:
             return False
 
         with self.lock:
+            if source_type != "carla" and self.source_type == "carla" and self.carla_source is not None:
+                try:
+                    self.carla_source.stop_red_light_violator(destroy_actor=True)
+                except Exception as _e:
+                    logger.warning("[RealtimeDetector] 切换数据源时停止 CARLA 演示违规车失败: %s", _e)
             # 切换前先释放旧资源
             if self.cap is not None:
                 try:
@@ -854,46 +1057,29 @@ class RealtimeViolationDetector:
                 self.cap = None
 
             if source_type == "carla":
+                if self.source_type != "carla":
+                    self._carla_auto_violator_attempted = False
                 try:
-                    # ★2026-11-07 由 DSH 修复（BUG-4，实测踩到）：
-                    #   原来这里 new 了一个**独立**的 CarlaSource 实例，而
-                    #   routers/realtime.py:1190 的 _carla_source_instance 是另一个实例。
-                    #   两个实例各自 connect、各自 attach_camera、各自 tick()。
-                    #   后果（实测，8002 端口）：
-                    #     · /carla/connect + /carla/next-scene 作用在 A 实例上；
-                    #     · 检测循环取帧走 B 实例 —— B 的相机挂在「自己 spawn 的第一辆车」
-                    #       上，而 B 从未 spawn_vehicles -> 相机被 spawn 在
-                    #       carla.Transform(x=1.5, z=2.4) 的相对坐标上，
-                    #       即世界原点附近 —— 实测抓到的帧是被建筑挡住的墙。
-                    #     · 双方各自 world.tick() -> 同步模式下互相抢步进。
-                    #   修法：复用路由层那**同一个**实例（single source of truth）。
-                    try:
-                        from routers.realtime import _get_carla_source
-                        self.carla_source = _get_carla_source()
-                    except Exception as _e:
-                        logger.debug(f"[RealtimeDetector] 复用路由层 CARLA 实例失败，回退自建: {_e}")
-                        self.carla_source = None
-                    if self.carla_source is None:
-                        from carla_source import CarlaSource
-                        self.carla_source = CarlaSource()
-                    if not self.carla_source.is_connected():
-                        ok = self.carla_source.connect(host="127.0.0.1", port=2000)
-                        if not ok:
-                            logger.warning("[RealtimeDetector] CARLA 连接失败，请确认 CarlaUE4.exe 已启动")
-                            return False
+                    coordinator = get_carla_session_coordinator()
+                    self.carla_source = coordinator.ensure_connected(
+                        host="127.0.0.1", port=2000
+                    )
                     # CARLA 模式下挂载摄像头传感器
-                    # ★2026-11-07：分辨率/机位改为可配（原来是 640x480 fov90，
                     #   与现有 1920x1080 标定不匹配 -> 反投影/测速全错，项目手册 T88）。
                     #   默认取 CARLA_DEMO_WIDTH/HEIGHT/FOV 环境变量，缺省 1280x720 fov90：
                     #   比 640x480 更接近演示口径，又不至于吃满显存。
                     try:
-                        _w = int(os.environ.get("CARLA_DEMO_WIDTH", "1280"))
-                        _h = int(os.environ.get("CARLA_DEMO_HEIGHT", "720"))
+                        # CARLA 演示优先保证手机端连续播放和检测延迟；可用环境变量恢复更高分辨率。
+                        _w = int(os.environ.get("CARLA_DEMO_WIDTH", "960"))
+                        _h = int(os.environ.get("CARLA_DEMO_HEIGHT", "540"))
                         _fov = int(os.environ.get("CARLA_DEMO_FOV", "90"))
                     except Exception:
-                        _w, _h, _fov = 1280, 720, 90
-                    self.carla_source.attach_camera(width=_w, height=_h, fov=_fov,
-                                                   mount_on_vehicle=False)
+                        _w, _h, _fov = 960, 540, 90
+                    self._last_carla_processed_frame = None
+                    if not self.carla_source.attach_camera(
+                        width=_w, height=_h, fov=_fov, mount_on_vehicle=False
+                    ):
+                        raise CarlaSessionError("CARLA camera sensor could not be attached")
                     self.source_type = "carla"
 
                     # ★★2026-11-07 由 WorkBuddy 新增（任务三：让 CARLA 分支**真正加载标定**）
@@ -937,11 +1123,12 @@ class RealtimeViolationDetector:
                     #   spawn_vehicles() 只有测试脚本会调，路由和检测器都不调。
                     #   结果画面是一个空路口，YOLO 只能检出红绿灯和盆栽，
                     #   tracked_vehicle_count 恒为 0，永远不可能判出任何违规。
-                    #   现在按 CARLA_TRAFFIC_N 环境变量自动生成（缺省 20 辆，0 = 不生成）。
+                    # 单路口演示需要持续可见车流；默认目标提升到 40 辆。
+                    # 可按 GPU 性能通过 CARLA_TRAFFIC_N 调整。
                     try:
-                        _n = int(os.environ.get("CARLA_TRAFFIC_N", "20"))
+                        _n = int(os.environ.get("CARLA_TRAFFIC_N", "40"))
                     except Exception:
-                        _n = 20
+                        _n = 40
                     if _n > 0:
                         try:
                             _existing = len(self.carla_source._world.get_actors()
@@ -963,14 +1150,17 @@ class RealtimeViolationDetector:
                                 f"（复用路由层实例 id={id(self.carla_source)}，"
                                 f"相机 {_w}x{_h} fov={_fov}）")
                     return True
+                except CarlaSessionError:
+                    raise
                 except Exception as e:
                     logger.error(f"[RealtimeDetector] 切换 CARLA 数据源失败: {e}")
                     return False
             else:
+                # 离开 CARLA 后清除仿真灯态，恢复真实视频/摄像头的视觉判色语义。
+                self._light_scope = 'frame'
+                self._light_state_by_motion = {}
                 # camera / video 走原逻辑
                 self.source_type = source_type
-                # ★2026-11-07 由 DSH 新增：video 源必须把路径存下来，
-                # 否则后续 /start 再调 start_camera(video_path=None) 会退化成开摄像头。
                 # （实测：/source{video} 成功但 /status 报 camera，就是这个原因）
                 if source_type == "video":
                     self.video_path = video_path
@@ -986,8 +1176,52 @@ class RealtimeViolationDetector:
             with self._event_evidence_condition:
                 if self._pending_event_evidence:
                     return {"success": False, "message": "上一轮事件证据仍在保存，请稍后重试"}
+            if self.source_type == "carla":
+                try:
+                    get_carla_session_coordinator().start_perception()
+                except Exception as exc:
+                    return {
+                        "success": False,
+                        "message": f"CARLA 会话无法启动: {exc}",
+                    }
+            if self.source_type == "carla" and self.carla_source is not None:
+                _auto_violator = str(os.environ.get("CARLA_AUTO_VIOLATOR", "1")).strip().lower()
+                if _auto_violator not in ("0", "false", "off", "no") and not self._carla_auto_violator_attempted:
+                    try:
+                        _existing_violator = self.carla_source.get_violator_state() or {}
+                        if _existing_violator.get("active"):
+                            self._carla_auto_violator_attempted = True
+                        else:
+                            _actor_id = self.carla_source.spawn_red_light_violator()
+                            if _actor_id:
+                                self._carla_auto_violator_attempted = True
+                                logger.info("[RealtimeDetector] CARLA 自动演示违规车辆已生成 actor_id=%s", _actor_id)
+                            else:
+                                logger.warning("[RealtimeDetector] CARLA 自动违规车辆未生成；本轮保持正常车流，可通过 /carla/next-scene 手动触发")
+                    except Exception as _e:
+                        logger.warning("[RealtimeDetector] CARLA 自动违规车辆启动失败: %s", _e)
             self.running = True
             self.frame_count = 0
+            self._demo_raw_epoch += 1
+            with self._demo_raw_lock:
+                self._demo_raw_encode_times.clear()
+                self._demo_raw_fps = 0.0
+            self._demo_track_motion.clear()
+            self._demo_visual_tracker.reset()
+            self._display_objects = []
+            self._frames_dropped = 0
+            self._stage = {}
+            self._loop_epoch = 0
+            self._last_detection_frame_id = None
+            self._last_detection_completed_at = None
+            self._last_detection_captured_at = None
+            self._last_detection_frame_size = None
+            try:
+                self.vehicle_tracker.reset()
+                if self.pedestrian_tracker is not None:
+                    self.pedestrian_tracker.reset()
+            except Exception as _tr_e:
+                logger.warning(f"[RealtimeDetector] 启动时重置 tracker 失败: {_tr_e}")
             self.processed_count = 0
             self.violation_count = 0
             # ★★2026-10-10 由 DSH 修复（**离线取证不同步的真正根因之一**）：
@@ -1011,6 +1245,8 @@ class RealtimeViolationDetector:
             self._accept_new_events = True
             self.last_process_time = time.time()
             self.frame_cache.clear()
+            # 显示渲染线程：强制重画一帧（frame_count 归零后帧号可能和上一轮撞上）
+            self._display_frame_id = -1
             # GPT 升级 M06: 重启时清空循环缓存和活跃事件
             if self.frame_buffer is not None:
                 try:
@@ -1025,17 +1261,41 @@ class RealtimeViolationDetector:
         #   前端只能退回 800ms 轮询（平均多等 400ms）。
         #   放在起的线程之外调用：_ensure_event_loop 内部自己起线程并等就绪。
         self._ensure_event_loop()
+        # 显示渲染延迟到第一个标注流客户端请求时启动。
+        # 低负载演示页只取 raw snapshot；无须在后台额外绘框、缩放和编码。
 
-        thread = threading.Thread(target=self._detection_loop, daemon=True)
+        thread = threading.Thread(
+            target=self._detection_loop_with_cleanup, daemon=True
+        )
+        self._detection_thread = thread
         thread.start()
         logger.info("[RealtimeDetector] 检测循环已启动")
         return {"success": True, "message": "检测已启动"}
+
+    def _detection_loop_with_cleanup(self):
+        """Release the realtime tick lease only after the loop has actually exited."""
+        try:
+            self._detection_loop()
+        finally:
+            if self.source_type == "carla":
+                try:
+                    get_carla_session_coordinator().stop_perception()
+                except Exception as exc:
+                    logger.warning(
+                        "[RealtimeDetector] 释放 CARLA 感知/tick 所有权失败: %s", exc
+                    )
 
     def _detection_loop(self):
         frame_interval = 1.0 / Config.FRAME_RATE
         last_frame_time = time.time()
 
         while self.running:
+            frame_started_at = time.perf_counter()
+            video_ready_at = frame_started_at
+            flow_done_at = frame_started_at
+            dispatch_done_at = frame_started_at
+            video_pace = 0.0
+            is_video = False
             try:
                 # ★★2026-10-09 由 DSH 新增：**每轮检查场景标注是否被改过**。
                 # 放在这里（而不是 process_frame 里）的原因：本循环既覆盖文件源
@@ -1048,108 +1308,210 @@ class RealtimeViolationDetector:
                     logger.debug(f"[RealtimeDetector] 场景标注热重载检查失败: {_e}")
 
                 # M17: 按 source_type 分支读取帧
+                carla_frame_id = None
+                media_time = None
                 if self.source_type == "carla":
-                    # CARLA 数据源
+                    # CARLA 数据源：只消费新帧；同步模式由本检测循环推进 world。
                     if self.carla_source is None or not self.carla_source.is_connected():
                         time.sleep(0.1)
                         continue
-                    frame = self.carla_source.get_frame()
+                    frame_getter = getattr(self.carla_source, "get_frame_with_meta", None)
+                    if callable(frame_getter):
+                        frame, frame_meta = frame_getter()
+                    else:
+                        frame, frame_meta = self.carla_source.get_frame(), {}
                     if frame is None:
-                        # 同步模式下推进一帧
-                        try:
-                            self.carla_source.tick()
-                        except Exception:
-                            pass
+                        if getattr(self.carla_source, "_synchronous", False):
+                            try:
+                                get_carla_session_coordinator().tick(
+                                    owner="realtime_detector"
+                                )
+                            except Exception as exc:
+                                logger.warning(
+                                    "[RealtimeDetector] CARLA 初始 tick 失败: %s", exc
+                                )
                         time.sleep(0.05)
+                        continue
+                    try:
+                        candidate_frame = frame_meta.get("frame")
+                        if candidate_frame is not None and int(candidate_frame) >= 0:
+                            carla_frame_id = int(candidate_frame)
+                    except (TypeError, ValueError, AttributeError):
+                        carla_frame_id = None
+                    if (
+                        carla_frame_id is not None
+                        and self._last_carla_processed_frame is not None
+                        and carla_frame_id <= self._last_carla_processed_frame
+                    ):
+                        time.sleep(0.005)
                         continue
                     with self.lock:
                         self.frame_count += 1
+                        capture_frame_id = self.frame_count
+                        capture_frame_at = time.time()
                         self.current_frame = frame.copy()
                         self.frame_cache.append(frame.copy())
                     # GPT 升级 M06: 写入循环缓存（携带最近检测结果）
                     self._buffer_frame(frame)
                 else:
                     # camera / video 数据源
-                    with self.lock:
-                        if self.cap is None:
+                    # ★2026-11-28 P1：read/grab 只持有 _cap_lock，绝不持 self.lock。
+                    #   旧实现把 read + 最多 12 次 grab + 两次 25 MB 拷贝都放在
+                    #   self.lock 里（实测 200~350 ms），overlay/证据/发布全被挡住。
+                    cap = None
+                    grabs = 0
+                    with self._cap_lock:
+                        cap = self.cap
+                        if cap is None:
                             time.sleep(0.05)
                             continue
-                        ret, frame = self.cap.read()
+                        # 4K 源处理不满源帧率时，按目标帧号跳帧；grab 也是完整解码，
+                        # 每轮最多抓 2 帧（旧实现 12 帧会把解码成本放大 10 倍）。
+                        if self.source_type == "video":
+                            _sync_wall = getattr(self, '_video_sync_wall', None)
+                            _sync_frame = getattr(self, '_video_sync_frame', None)
+                            _fps_now = float(getattr(self, '_source_fps', 0) or 12.0)
+                            if _sync_wall and _sync_frame is not None and _fps_now > 0.5:
+                                _pos = cap.get(cv2.CAP_PROP_POS_FRAMES)
+                                _target = _sync_frame + (time.time() - _sync_wall) * _fps_now
+                                _behind = _target - float(_pos or 0)
+                                if _behind > 1.5:
+                                    grabs = max(1, min(2, int(_behind) - 1))
+                                    for _ in range(grabs):
+                                        if not cap.grab():
+                                            break
+                        ret, frame = cap.read()
                         is_video = (self.source_type == "video")
-                        # 视频文件：按源 FPS 限速并取回源帧率。
-                        # 原因：文件可 1000+ fps 全速读完，而处理被 frame_interval(FRAME_RATE)
-                        # 节流，导致 0.5 秒内 810 帧全被读完、只来得及处理 3 帧，
-                        # 之后 cap.read() 永久返回 False，循环在下面空转（已实测）。
-                        src_fps = self.cap.get(cv2.CAP_PROP_FPS) if is_video else 0.0
-                        # 存为实例属性（2026-10-04 由 DSH 新增）：
-                        # 追踪器需要【视频时间】来打轨迹点时间戳，否则测速会
-                        # 按墙钟计算 —— 检测慢于视频时速度被低估数倍，且结果
-                        # 随机器性能变化。见 vehicle_tracker.update(frame_ts=...)。
+                        src_fps = cap.get(cv2.CAP_PROP_FPS) if is_video else 0.0
+                        media_time = (cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+                                      if is_video and ret else None)
+                        if is_video and media_time is not None:
+                            _pos_after = cap.get(cv2.CAP_PROP_POS_FRAMES)
+                            _last_pos = getattr(self, '_video_pos_frame', None)
+                            # 视频循环回 0 / 换源：重新建立帧号与墙钟锚点。
+                            if (getattr(self, '_video_sync_wall', None) is None
+                                    or (_last_pos is not None
+                                        and float(_pos_after or 0) < float(_last_pos) - 2)):
+                                self._video_sync_wall = time.time()
+                                self._video_sync_frame = float(_pos_after or 0)
+                            self._video_pos_frame = float(_pos_after or 0)
+                            self._last_visual_media_time = media_time
                         try:
                             if src_fps and src_fps > 0.1:
                                 self._source_fps = float(src_fps)
                         except Exception:
                             pass
+                    self._grabs_last = grabs
                     if not ret:
                         # EOF 处理（2026-10-03 由 DSH 统一抽象）：
                         #   本地文件  -> 回到开头循环播放（视频时长有限）
                         #   网络流/摄像头 -> 永不 EOF；若真读失败则短暂退避重试
                         if is_video and getattr(self, "_source_is_file", True):
-                            # ★2026-10-06 由 DSH 新增：每循环一圈做"视频时间归零 + 去重状态清理"。
-                            #
-                            # 为什么：视频会反复重播（演示需要）。若不归零，
-                            #   ① 视频时间会一直累加 -> 事件片段窗口越来越偏；
-                            #   ② 违规冷却被上一圈占用 -> 本圈不再上报，或反过来重复上报。
-                            # 归零后语义清晰：**每一圈 = 一个独立演示回合，
-                            # 同一违规每圈只报一次**。
+                            with self._cap_lock:
+                                try:
+                                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                                except Exception:
+                                    pass
                             with self.lock:
                                 self._loop_frame_base = self.frame_count
-                                # 清空去重/确认状态，让本圈的违规可以重新上报
                                 for _attr in ('_viol_hold', '_viol_last_report'):
                                     try:
                                         getattr(self, _attr).clear()
                                     except Exception:
                                         pass
-                                self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                                self._loop_epoch += 1
+                                self._display_objects = []
+                                self._last_visual_media_time = None
+                            # ★2026-11-28：循环必须把 tracker 内部状态一起清。
+                            #   wrapper.reset 现在会调用 ultralytics 的 byte_tracker.reset()；
+                            #   否则上一圈的 tracked/lost/Kalman 会接到新一圈。
+                            try:
+                                self.vehicle_tracker.reset()
+                            except Exception:
+                                pass
+                            try:
+                                if self.pedestrian_tracker is not None:
+                                    self.pedestrian_tracker.reset()
+                            except Exception:
+                                pass
+                            try:
+                                if self.frame_buffer is not None:
+                                    self.frame_buffer.clear()
+                            except Exception:
+                                pass
                             logger.info(f"[RealtimeDetector] 视频回放循环 -> 视频时间归零"
                                         f"（帧号基准={self._loop_frame_base}，"
-                                        f"违规去重状态已清理）")
+                                        f"loop_epoch={self._loop_epoch}，"
+                                        f"tracker/buffer 已重置）")
                             continue
                         time.sleep(0.05)
                         continue
+                    # 4K 帧只保留引用（cap.read 每次返回新 ndarray），不再 copy。
+                    # ★2026-11-28：960 小图的 resize / 环形缓存 / 帧缓存移到检测
+                    #   worker 里做（见 _process_frame_async）。采集线程只读帧+换引用，
+                    #   避免它每帧和 YOLO 抢 GIL（实测采集线程做这些时 model_ms
+                    #   从 33ms 涨到 130ms）。
+                    _t_lock = time.perf_counter()
                     with self.lock:
                         self.frame_count += 1
-                        self.current_frame = frame.copy()
-                        self.frame_cache.append(frame.copy())
-                    # GPT 升级 M06: 写入循环缓存（携带最近检测结果）
-                    self._buffer_frame(frame)
+                        capture_frame_id = self.frame_count
+                        capture_frame_at = time.time()
+                        self.current_frame = frame
+                    self._lock_hold_ms = (time.perf_counter() - _t_lock) * 1000.0
+                    video_ready_at = time.perf_counter()
                     if is_video:
-                        # 在锁外限速：避免持锁 sleep 阻塞帧处理线程与状态查询
-                        # （2026-10-02 由 DSH 修复：原实现无此限速，视频源只处理 0.4% 内容）
-                        pace = 1.0 / src_fps if (src_fps and src_fps > 0.5) else 0.05
-                        time.sleep(min(pace, 0.2))
+                        # 节拍在循环末尾统一结算（含检测派发耗时），
+                        # 不能在这里 sleep 一个整帧间隔：4K 下每帧处理就要
+                        # 40~60ms，叠加 83ms sleep 后采集只有 ~6fps，媒体时间
+                        # 越跑越慢，浏览器按墙钟播放就会和检测位置越差越远。
+                        video_pace = (1.0 / src_fps) if (src_fps and src_fps > 0.5) else 0.05
 
+                # ★2026-11-28 P1：展示光流（每采集帧 4K→960 + LK，实测 369~502 ms）
+                #   已从主链路移除。框改由 tracker 输出 + 前端速度外推；若需回退，
+                #   设 DEMO_FLOW_ENABLED=1（模块保留）。
+                flow_done_at = time.perf_counter()
                 current_time = time.time()
                 elapsed = current_time - last_frame_time
 
-                if elapsed >= frame_interval:
+                # 2026-11-28 P1：视频源每帧都派发，是否处理由 process_lock 决定
+                # （忙则丢帧，已有计数）。原来的 elapsed>=frame_interval 在
+                # 源 12fps、节拍 83ms、循环抖动 ~85ms 时会吞掉约 1/3 的帧，
+                # 实测 detect 只有 7.9fps；摄像头/流源仍保留节流。
+                if is_video or elapsed >= frame_interval:
                     last_frame_time = current_time
-                    # ★2026-10-06 诊断日志（DSH 临时加入，用于坐实"同一辆车是否每帧换 track_id"）：
-                    # 打印 帧号 / 视频时间 / 当前在跟踪的 track_id 列表。
-                    # 目的：判断"一辆车开过去产生几十条重复事件"到底是因为
-                    #   ① 追踪器每帧发新 ID（关联失败）  -> 要改采集/处理解耦
-                    #   ② track_id 稳定而是冷却键/状态机问题 -> 改去重逻辑
-                    # 定位完即可删除（搜 DIAG-TRACK 可找到全部插入点）。
-                    try:
-                        if self.frame_count % 10 == 1:
-                            _ids = sorted((self.tracked_vehicles or {}).keys())
-                            _vn = (self.frame_count - getattr(self, '_loop_frame_base', 0))
-                            logger.info("[DIAG-TRACK] 帧=%d 视频时间=%.2fs track_ids=%s 车辆数=%d"
-                                        % (self.frame_count, self._now(), _ids, len(_ids)))
-                    except Exception:
-                        pass
-                    self._process_frame_async(frame)
-
+                    self._process_frame_async(
+                        frame, capture_frame_id, capture_frame_at,
+                        media_time=media_time if is_video else None,
+                    )
+                    if self.source_type == "carla":
+                        if carla_frame_id is not None:
+                            self._last_carla_processed_frame = carla_frame_id
+                        if getattr(self.carla_source, "_synchronous", False):
+                            try:
+                                get_carla_session_coordinator().tick(
+                                    owner="realtime_detector"
+                                )
+                            except Exception as exc:
+                                logger.warning(
+                                    "[RealtimeDetector] CARLA 帧后 tick 失败: %s", exc
+                                )
+                dispatch_done_at = time.perf_counter()
+                # 视频文件按源帧率实时播放：睡眠 = 帧间隔 - 本帧实际耗时。
+                # 这样 4K 解码/拷贝/光流再慢，也不会把媒体时间拖到墙钟后面。
+                if video_pace > 0:
+                    _delay = video_pace - (time.perf_counter() - frame_started_at)
+                    _slept = max(0.0, min(_delay, 0.2))
+                    if _slept > 0:
+                        time.sleep(_slept)
+                    _end = time.perf_counter()
+                    self._update_capture_stats(
+                        read_ms=(video_ready_at - frame_started_at) * 1000,
+                        flow_ms=(flow_done_at - video_ready_at) * 1000,
+                        dispatch_ms=(dispatch_done_at - flow_done_at) * 1000,
+                        sleep_ms=_slept * 1000,
+                        total_ms=(_end - frame_started_at) * 1000,
+                        fps=(1000.0 / max(1e-3, (_end - frame_started_at) * 1000.0)),
+                    )
             except Exception as e:
                 logger.error(f"[RealtimeDetector] 检测循环异常: {e}")
                 time.sleep(0.1)
@@ -1241,36 +1603,340 @@ class RealtimeViolationDetector:
                 self.cloud_dropped += 1
                 return False
 
-    def _process_frame_async(self, frame):
-        if not self.process_lock.acquire(blocking=False):
-            return
-        
-        def worker():
+    def _ensure_detect_worker(self):
+        """持久检测线程（2026-11-28 P1 的关键修复）。
+
+        旧实现每帧 `threading.Thread(target=worker).start()`：**每次推理都在
+        新线程里跑**。实测同一模型、同一帧：
+          · 主线程/持久 worker：40~50 ms
+          · 每次新建线程：117~142 ms
+        差额是每线程的 CUDA/cuBLAS 句柄初始化。这是"前几十秒 11.9 fps、
+        随后掉到 4~5 fps"的真正根因（线程被回收后下一帧又是新线程）。
+        改成单槽队列 + 一个持久 worker，队列满时丢最旧帧（最新帧优先）。
+        """
+        with self._detect_worker_lock:
+            th = self._detect_worker
+            if th is not None and th.is_alive():
+                return
+            th = threading.Thread(target=self._detect_worker_loop,
+                                  daemon=True, name="detect-worker")
+            self._detect_worker = th
+            th.start()
+        logger.info("[RealtimeDetector] 持久检测线程已启动")
+
+    def _detect_worker_loop(self):
+        while True:
+            job = self._detect_queue.get()
             try:
-                result = self.process_frame(frame)
-                with self.lock:
-                    self.processed_count += 1
-                    self.last_detection_result = result
-                    if result.get('violation_detected'):
-                        self.violation_count += 1
-                        # ★2026-10-11：**不要再在这里推送** —— 已提前到
-                        #   `process_frame` 内部"画完框、写好展示缓存"那一刻
-                        #   （见那里的注释：为了消除"告警栏比画面标注慢半拍"）。
-                        #   留此注释避免以后有人"补回来"造成重复推送。
+                if job is None:
+                    continue
+                self._process_detection_job(*job)
             except Exception as e:
                 logger.error(f"[RealtimeDetector] 帧处理异常: {e}")
             finally:
-                self.process_lock.release()
-        
-        thread = threading.Thread(target=worker, daemon=True)
-        thread.start()
+                try:
+                    self._detect_queue.task_done()
+                except Exception:
+                    pass
 
-    def process_frame(self, frame):
+    def _process_frame_async(self, frame, frame_id=None, captured_at=None, media_time=None):
+        """投递到单槽持久 worker；满则丢最旧帧（最新帧优先）。"""
+        try:
+            self._ensure_detect_worker()
+        except Exception as e:
+            logger.warning(f"[RealtimeDetector] 检测 worker 启动失败: {e}")
+            return
+        job = (frame, frame_id, captured_at, media_time)
+        dropped = False
+        try:
+            self._detect_queue.put_nowait(job)
+        except queue.Full:
+            try:
+                self._detect_queue.get_nowait()
+                self._detect_queue.task_done()
+            except Exception:
+                pass
+            try:
+                self._detect_queue.put_nowait(job)
+            except queue.Full:
+                pass
+            dropped = True
+        if dropped:
+            # 2026-11-28 P0：丢帧必须可观测，否则"detect_fps 看起来够"可能只是
+            # 靠丢 20% 的帧换来的。
+            self._frames_dropped = int(getattr(self, '_frames_dropped', 0)) + 1
+
+    def _process_detection_job(self, frame, frame_id=None, captured_at=None, media_time=None):
+        if not getattr(self, 'running', False):
+            return
+        if not self.process_lock.acquire(blocking=True, timeout=5.0):
+            return
+        try:
+            result = self.process_frame(frame, media_time=media_time)
+            completed_at = time.time()
+            if isinstance(result, dict):
+                result['source_frame_id'] = frame_id
+                result['source_frame_captured_at'] = captured_at
+                result['source_media_time'] = media_time
+                result['detection_completed_at'] = completed_at
+                result['source_frame_size'] = [int(frame.shape[1]), int(frame.shape[0])]
+            with self.lock:
+                self.processed_count += 1
+                self.last_detection_result = result
+                self._last_detection_frame_id = frame_id
+                self._last_detection_completed_at = completed_at
+                self._last_detection_captured_at = captured_at or completed_at
+                self._last_detection_media_time = media_time
+                self._last_detection_frame_size = (int(frame.shape[1]), int(frame.shape[0]))
+                # 展示专用数据不回流至任何业务判断。
+                self._update_demo_track_motion(
+                    (result or {}).get('tracked_vehicles') or [],
+                    self._last_detection_captured_at
+                )
+                if result.get('violation_detected'):
+                    self.violation_count += 1
+            # 小图缓存放在结果发布之后，保证 buffer 里的元数据是这一帧的。
+            try:
+                _small = frame
+                if frame is not None and frame.shape[1] > 960:
+                    _sw = 960
+                    _sh = max(1, round(frame.shape[0] * _sw / frame.shape[1]))
+                    _small = cv2.resize(frame, (_sw, _sh),
+                                        interpolation=cv2.INTER_LINEAR)
+                with self.lock:
+                    self.frame_cache.append(_small)
+                self._buffer_frame(_small)
+            except Exception as _bf_err:
+                logger.debug(f"[RealtimeDetector] 小图缓存失败: {_bf_err}")
+        finally:
+            self.process_lock.release()
+
+    def _update_demo_track_motion(self, tracks, observed_at):
+        """保存演示插值所需的最近两次真实 tracker 观测（像素/墙钟秒）。"""
+        seen = set()
+        motion = getattr(self, '_demo_track_motion', None)
+        if motion is None:
+            motion = self._demo_track_motion = {}
+        for track in tracks:
+            if not isinstance(track, dict):
+                continue
+            track_id = track.get('track_id', track.get('id'))
+            bbox = track.get('bbox')
+            if track_id is None or not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
+                continue
+            try:
+                x1, y1, x2, y2 = [float(value) for value in bbox[:4]]
+            except (TypeError, ValueError):
+                continue
+            key = str(track_id)
+            seen.add(key)
+            previous = motion.get(key) or {}
+            vx = vy = 0.0
+            dt = float(observed_at) - float(previous.get('at') or observed_at)
+            if 0.05 <= dt <= 2.0:
+                old = previous.get('bbox') or []
+                if len(old) >= 4:
+                    old_cx, old_cy = (float(old[0]) + float(old[2])) / 2, (float(old[1]) + float(old[3])) / 2
+                    new_cx, new_cy = (x1 + x2) / 2, (y1 + y2) / 2
+                    vx, vy = (new_cx - old_cx) / dt, (new_cy - old_cy) / dt
+            motion[key] = {
+                'at': float(observed_at),
+                'bbox': [x1, y1, x2, y2],
+                'vx': max(-1800.0, min(1800.0, vx)),
+                'vy': max(-1800.0, min(1800.0, vy)),
+            }
+        for key, value in list(motion.items()):
+            if key not in seen and float(observed_at) - float(value.get('at') or observed_at) > 2.0:
+                motion.pop(key, None)
+
+    # ------------------------------------------------------------------
+    # 证据链单 worker（2026-11-28 P1）
+    # ------------------------------------------------------------------
+    def _ensure_evidence_worker(self):
+        with self._evidence_worker_lock:
+            th = self._evidence_worker
+            if th is not None and th.is_alive():
+                return
+            th = threading.Thread(target=self._evidence_worker_loop,
+                                  daemon=True, name="evidence-worker")
+            self._evidence_worker = th
+            th.start()
+        logger.info("[RealtimeDetector] 证据 worker 已启动（单线程）")
+
+    def _enqueue_evidence(self, frame, detections, violations,
+                          highest_conf=0.0, tracked_snapshot=None):
+        try:
+            self._ensure_evidence_worker()
+            job = (frame, list(detections or []), list(violations or []),
+                   float(highest_conf), dict(tracked_snapshot or {}))
+            try:
+                self._evidence_queue.put_nowait(job)
+            except queue.Full:
+                logger.warning("[RealtimeDetector] 证据队列已满（8），丢弃本帧证据")
+        except Exception as e:
+            logger.warning(f"[RealtimeDetector] 证据入队失败: {e}")
+
+    def _evidence_worker_loop(self):
+        while True:
+            job = self._evidence_queue.get()
+            try:
+                self._process_evidence_job(*job)
+            except Exception as e:
+                logger.warning(f"[RealtimeDetector] 证据 worker 异常: {e}")
+            finally:
+                self._evidence_queue.task_done()
+
+    def _process_evidence_job(self, frame, detections, violations,
+                              highest_conf, tracked_snapshot):
+        """在独立线程里做 4K 画框/JPEG/落库；绝不阻塞感知线程。"""
+        # ★2026-11-28：轻演示不做证据链（4K 画框 + imwrite + 落库）。
+        #   实测它会让 YOLO 单帧从 35 ms 掉到 120 ms（PIL 4K 绘制长期占 GIL）。
+        #   违规红框/右栏告警仍由 process_frame 前半段产生；只是不落证据图。
+        if getattr(self, 'demo_mode', False):
+            return
+        consult_type = None
+        try:
+            consult_type = self.cloud_collaborator.should_consult_cloud({
+                'violation_type': (violations[0].get('violation_type')
+                                   if violations else None),
+                'confidence': highest_conf,
+                'detections': detections,
+                'success': True,
+            })
+        except Exception:
+            consult_type = None
+        # 演示模式默认不送云端；cloud_consult 开关仍生效。
+        if (consult_type and not self.demo_mode
+                and RUNTIME_SETTINGS.get("cloud_consult", True)):
+            try:
+                frame_base64 = self._frame_to_base64(frame)
+                annotated_frame = self._draw_detection_boxes(
+                    frame.copy(), detections, tracked_snapshot,
+                    violations=violations)
+                annotated_base64 = self._frame_to_base64(annotated_frame)
+                self.submit_cloud_consult(
+                    frame_base64, annotated_base64,
+                    {'violation_type': violations[0].get('violation_type'),
+                     'confidence': highest_conf},
+                    consult_type, self.get_context_frames(), detections)
+            except Exception as e:
+                logger.warning(f"[RealtimeDetector] 云端咨询入队失败: {e}")
+        self._save_violation_evidence(frame, violations, detections=detections)
+
+    def get_demo_overlay_snapshot(self):
+        """供轻量演示页读取的只读快照；预测数据不参与判定链。
+
+        2026-11-28 P1：不再读 DemoVisualTracker（每帧光流已移出主链路），
+        改读 process_frame 发布的 _display_objects（tracker 输出的只读副本）。
+        这样 overlay 不需要拿 tracker 的 RLock，也不会和采集线程形成锁车队。
+        """
+        now = time.time()
+        with self.lock:
+            captured_at = self._last_detection_captured_at
+            frame_size = self._last_detection_frame_size
+            raw_objects = list(self._display_objects or [])
+            loop_epoch = int(getattr(self, '_loop_epoch', 0))
+        objects = []
+        for item in raw_objects:
+            try:
+                seen = float(item.get('last_seen_wall') or now)
+                age = max(0.0, now - seen) * 1000.0
+                objects.append({
+                    'track_id': item.get('track_id'),
+                    'class_name': item.get('class_name') or 'vehicle',
+                    'confidence': round(float(item.get('confidence') or 0.0), 3),
+                    'bbox': [round(float(v), 2) for v in (item.get('bbox') or [])[:4]],
+                    'state': 'detected' if age <= 130 else 'tracked',
+                    'detection_age_ms': round(age, 1),
+                    'vx_px_s': round(float(item.get('vx_px_s') or 0.0), 2),
+                    'vy_px_s': round(float(item.get('vy_px_s') or 0.0), 2),
+                })
+            except (TypeError, ValueError):
+                continue
+        return {
+            'running': bool(self.running),
+            'source_type': str(self.source_type),
+            'source_mode': ('file' if getattr(self, '_source_is_file', False)
+                            else 'stream' if getattr(self, '_source_url', None)
+                            else str(self.source_type)),
+            'source_epoch': int(self._demo_raw_epoch),
+            'loop_epoch': loop_epoch,
+            'source_frame_id': int(self.frame_count),
+            'visual_frame_id': int(self.frame_count),
+            'detection_frame_id': self._last_detection_frame_id,
+            'detection_media_time': self._last_detection_media_time,
+            'visual_media_time': self._last_visual_media_time,
+            'detection_age_ms': (round(max(0.0, now - float(captured_at)) * 1000, 1)
+                                 if captured_at else None),
+            'detection_latency_ms': (
+                round(max(0.0, float(self._last_detection_completed_at) - float(captured_at)) * 1000, 1)
+                if captured_at and self._last_detection_completed_at else None
+            ),
+            'detect_fps': round(self._detect_fps_value(), 2),
+            'raw_stream_fps': round(float(self._demo_raw_fps or 0.0), 2),
+            'max_age_ms': 800.0,
+            'frame_width': int(frame_size[0]) if frame_size else 0,
+            'frame_height': int(frame_size[1]) if frame_size else 0,
+            'objects': objects,
+        }
+
+    def get_demo_raw_snapshot(self, max_width=960):
+        """返回按源帧号共享缓存的缩放原帧 JPEG，不画框、不触发标注渲染器。
+
+        2026-11-28 P1：文件源一律不编码。文件演示页用原生 <video> 播放，
+        原帧 MJPEG 只服务摄像头/流源；旧页面（或没清 src 的标签页）仍会拉，
+        实测它能占掉 30% CPU（4K copy + 960 resize + JPEG），必须从后端拒绝。
+        """
+        if getattr(self, '_source_is_file', False):
+            return -1, b''
+        with self.lock:
+            epoch = self._demo_raw_epoch
+            frame_id = int(self.frame_count or 0)
+            with self._demo_raw_lock:
+                if ((epoch, frame_id) == self._demo_raw_frame_id
+                        and self._demo_raw_jpeg):
+                    return self._demo_raw_seq, self._demo_raw_jpeg
+            frame = self.current_frame.copy() if self.current_frame is not None else None
+        if frame is None:
+            return -1, b''
+        with self._demo_raw_lock:
+            if ((epoch, frame_id) == self._demo_raw_frame_id
+                    and self._demo_raw_jpeg):
+                return self._demo_raw_seq, self._demo_raw_jpeg
+            try:
+                height, width = frame.shape[:2]
+                if width > max_width:
+                    target_height = max(1, round(height * max_width / width))
+                    frame = cv2.resize(frame, (max_width, target_height), interpolation=cv2.INTER_AREA)
+                ok, encoded = cv2.imencode(
+                    '.jpg', frame,
+                    [int(cv2.IMWRITE_JPEG_QUALITY), 68]
+                )
+                data = encoded.tobytes() if ok else b''
+            except Exception as exc:
+                logger.debug("[demo] 原帧 JPEG 编码失败: %s", exc)
+                return frame_id, b''
+            if data:
+                self._demo_raw_frame_id = (epoch, frame_id)
+                self._demo_raw_jpeg = data
+                self._demo_raw_seq += 1
+                encoded_at = time.perf_counter()
+                self._demo_raw_encode_times.append(encoded_at)
+                if len(self._demo_raw_encode_times) >= 2:
+                    span = self._demo_raw_encode_times[-1] - self._demo_raw_encode_times[0]
+                    if span > 0:
+                        self._demo_raw_fps = (len(self._demo_raw_encode_times) - 1) / span
+            return self._demo_raw_seq, data
+
+    def process_frame(self, frame, media_time=None):
+        _t_frame = time.perf_counter()
+        _stage = {}
         result = {
             'violation_detected': False,
             'violations': [],
             'detections': [],
             'tracked_vehicles': [],
+            'pedestrians': [],
             'behaviors': [],
             'confidence': 0.0,
             'ai_trace': None,
@@ -1279,6 +1945,7 @@ class RealtimeViolationDetector:
         
         try:
             detections = self._yolo_detect(frame)
+            _stage['detect_ms'] = round((time.perf_counter() - _t_frame) * 1000.0, 1)
             # ★★2026-10-09 由 DSH 新增：**按交通类白名单过滤检测结果**。
             #
             # 用户原话："画面中甚至还识别了路旁的盆栽"。
@@ -1293,6 +1960,11 @@ class RealtimeViolationDetector:
             #   ③ 顺带兜住 T73 那类隐患：`license_plate` 模型文件不存在时静默回退
             #      COCO，每帧吐 12 个消防栓/盆栽/运动球。
             detections = self._filter_traffic_classes(detections)
+            # 行人框显示开关（2026-11-19）：关掉后 person 连下游都不进，
+            # 画面不画、行为规则也不判 —— 演示只讲车辆时用。
+            if not RUNTIME_SETTINGS.get("pedestrian_display", True):
+                detections = [d for d in detections
+                              if d.get('class_name') not in ('person', 'pedestrian')]
             result['detections'] = detections
 
             # ★2026-10-06 由 DSH 新增：检测完成时间 + 检测间隔（供"框位置预测"用）
@@ -1312,6 +1984,8 @@ class RealtimeViolationDetector:
 
             frame_height, frame_width = frame.shape[:2]
             
+            pedestrians = []
+            pedestrian_dets = []
             try:
                 # 传【视频时间】而不是让追踪器用墙钟（2026-10-04 由 DSH 修复）：
                 # 轨迹点的时间差决定测速结果。若用墙钟，检测慢于视频时
@@ -1321,18 +1995,103 @@ class RealtimeViolationDetector:
                     _fps = float(getattr(self, '_source_fps', 0) or 0)
                     if _fps <= 0.1:
                         _fps = float(getattr(self, '_video_fps', 0) or 0)
-                    _fts = (self.frame_count / _fps) if _fps > 0.1 else None
+                    # 2026-11-28：优先用本帧的真实媒体时间（POS_MSEC）。
+                    # frame_count/fps 在 grab 跳帧后会失真，导致轨迹速度/年龄偏。
+                    if media_time is not None:
+                        _fts = float(media_time)
+                    else:
+                        _fts = (self.frame_count / _fps) if _fps > 0.1 else None
                 except Exception:
                     _fts = None
                 self.tracked_vehicles = self.vehicle_tracker.update(
                     detections, frame_width, frame_height, frame_ts=_fts)
+                _stage['track_ms'] = round((time.perf_counter() - _t_frame) * 1000.0
+                                           - float(_stage.get('detect_ms', 0.0)), 1)
                 result['tracked_vehicles'] = list(self.tracked_vehicles.values())
+                # 2026-11-28 P1：发布只读显示快照（overlay 不再拿 tracker 锁）。
+                try:
+                    _display = []
+                    for _v in (self.tracked_vehicles or {}).values():
+                        if not isinstance(_v, dict) or not _v.get('bbox'):
+                            continue
+                        _display.append({
+                            'track_id': _v.get('track_id', _v.get('id')),
+                            'class_name': _v.get('class_name'),
+                            'confidence': _v.get('confidence'),
+                            'bbox': list(_v.get('bbox') or []),
+                            'vx_px_s': _v.get('vx_px_s', 0.0),
+                            'vy_px_s': _v.get('vy_px_s', 0.0),
+                            'last_seen_wall': _v.get('last_seen_wall', time.time()),
+                        })
+                    with self.lock:
+                        self._display_objects = _display
+                except Exception as _disp_err:
+                    logger.debug(f"[RealtimeDetector] 显示快照发布失败: {_disp_err}")
+                # 复用同一帧 YOLO/VehicleTracker 观测计算交通指标；不创建第二套推理或跟踪器。
+                try:
+                    if self._live_traffic_state is None:
+                        from traffic.live_state import LiveTrafficState
+                        self._live_traffic_state = LiveTrafficState(window_s=60.0)
+                    traffic_ts = _fts if _fts is not None else self._now()
+                    scene = getattr(self, '_scene_annotation', None) or {}
+                    source_id = (getattr(self, '_scene_source_id', None)
+                                 or self.source_type or 'camera')
+                    with self.lock:
+                        self._last_traffic_state = self._live_traffic_state.ingest(
+                            tracked_vehicles=self.tracked_vehicles,
+                            scene=scene,
+                            source_type=self.source_type,
+                            camera_id=str(source_id),
+                            frame_id=self.frame_count,
+                            ts=traffic_ts,
+                            time_source=("simulation" if self.source_type == "carla" else
+                                         ("media" if _fts is not None else "arrival")),
+                        )
+                        self._live_traffic_error = None
+                except Exception as traffic_error:
+                    # 交通指标降级不能中断视频、检测、跟踪和事件主链路。
+                    self._live_traffic_error = str(traffic_error)
+                    logger.debug("实时交通状态更新失败: %s", traffic_error)
                 # 回填 track_id 到 detections（2026-10-03 由 DSH 新增）
                 # 背景：规则引擎 check_violations(detections) 产生的违规**不带车辆 ID**
                 # （仅 wrong_way 经行为引擎带了），导致前端"违规车辆"栏无法与追踪
                 # 车辆对应（右栏永远空）。此处用 IoU 把 track_id 写回检测框，
                 # 规则引擎即可在违规里带上 vehicle_id，前端即可左右分流。
                 self._attach_track_ids(detections)
+
+                # ★2026-11-19：行人跟踪（独立实例，不影响车辆列表/测速/流量统计）
+                if self.pedestrian_tracker is not None:
+                    _ped_raw = [d for d in detections
+                                if d.get('class_name') in ('person', 'pedestrian')]
+                    # ★2026-11-28：先摘掉"骑在车上的人"。
+                    #   person 框与车辆框空间组合时，那是骑手（或车内人），
+                    #   不是过街行人 —— 详见 _split_riders 的实测依据。
+                    pedestrian_dets, _rider_dets = self._split_riders(_ped_raw, detections)
+                    if _rider_dets:
+                        result['pedestrians_rider_excluded'] = len(_rider_dets)
+                    _ped_tracked = self.pedestrian_tracker.update(
+                        pedestrian_dets, frame_width, frame_height, frame_ts=_fts)
+                    self.tracked_pedestrians = _ped_tracked or {}
+                    # ★ 用**逐帧检测**作为 pedestrians，而不是 tracker 的输出。
+                    #   原因（实测）：实时推理只有 3-7fps，帧间位移大，ByteTrack 的
+                    #   new_track_thresh=0.6 会把 0.5~0.6 的行人直接丢掉，匹配也常失败 ——
+                    #   画面里 10+ 个人，tracker 只维持 1~2 条轨迹。
+                    #   行为规则（pedestrian_crossing）只需要"这一帧有没有人在斑马线上"，
+                    #   不依赖跨帧 ID，所以逐帧检测更准也更完整。
+                    #   tracker 仍在跑，留给后面的行人流量/轨迹统计使用。
+                    for _d in pedestrian_dets:
+                        _b = _d.get('bbox') or []
+                        if len(_b) < 4:
+                            continue
+                        pedestrians.append({
+                            'track_id': _d.get('track_id'),
+                            'bbox': [float(_b[0]), float(_b[1]),
+                                     float(_b[2]), float(_b[3])],
+                            'center': ((float(_b[0]) + float(_b[2])) / 2.0,
+                                       (float(_b[1]) + float(_b[3])) / 2.0),
+                            'confidence': _d.get('confidence'),
+                        })
+                    result['pedestrians'] = pedestrians
             except Exception as e:
                 logger.warning(f"[RealtimeDetector] 车辆追踪失败: {e}")
             
@@ -1347,26 +2106,26 @@ class RealtimeViolationDetector:
             #
             # 现改为：先把本帧灯框判色收齐，再按人工标注的 `traffic_light_roi`
             # （受控方向信号灯所在区域）**只统计 ROI 内那盏**。
-            try:
-                self._collect_traffic_lights(frame, detections)
-            except Exception as e:
-                logger.debug(f"[RealtimeDetector] 红绿灯颜色判定失败: {e}")
+            # CARLA 的信号灯状态来自仿真世界真值，不运行图像判色模型；
+            # 真实视频/摄像头仍走原有视觉识别路径。
+            if self.source_type == "carla":
+                traffic_light_state = "unknown"
+                self._light_scope = "carla_sim"
+                self._light_state_by_motion = {}
+            else:
+                try:
+                    self._collect_traffic_lights(frame, detections)
+                except Exception as e:
+                    logger.debug(f"[RealtimeDetector] 红绿灯颜色判定失败: {e}")
 
-            _rois = (getattr(self, '_scene_annotation', None) or {}).get('traffic_light_roi')
-            traffic_light_state = self._scene_light_state_from_cnn(rois=_rois)
-            if not traffic_light_state:
-                traffic_light_state = self._detect_traffic_light_state(detections)
-
-            # ★★2026-11-07 由 WorkBuddy 新增（CARLA 源用**仿真真值**灯态）
-            #
-            # 为什么：画面里同时有 8~15 盏灯。图像判色（CNN）只能回答
-            #   「画面里某一盏灯是什么颜色」，无法回答「**本车道**那盏是什么颜色」；
-            #   旧逻辑在未标 ROI 时取「任意一盏灯的最高优先级」(红>绿>黄)，
-            #   实测把横向车道的红灯当成本方向的 -> 每循环误报 5~7 次。
-            # CARLA 仿真端**知道**每盏灯的真实状态，而且我们能确定
-            #   「哪盏灯控制本机位看到的那条停止线」（按停止线地理坐标反查）。
-            # 因此 CARLA 源下用仿真真值作为场景灯态 —— 准确、可复现、不依赖判色命中。
-            # 图像判色结果仍保留在 _last_traffic_lights 里供绘制与对照。
+                _rois = (getattr(self, '_scene_annotation', None) or {}).get('traffic_light_roi')
+                traffic_light_state = self._scene_light_state_from_cnn(rois=_rois)
+                if not traffic_light_state:
+                    traffic_light_state = self._detect_traffic_light_state(detections)
+                self._light_scope = 'roi' if _rois else 'frame'
+                self._light_state_by_motion = {}
+            # CARLA 模式只信任仿真真值。若受控进口尚未定位，保持 unknown，
+            # 不回退到视觉判色，避免把其它方向的红灯误当成本车道信号。
             if self.source_type == "carla":
                 try:
                     _sim_state = ""
@@ -1374,21 +2133,22 @@ class RealtimeViolationDetector:
                     if self.carla_source is not None:
                         _sim_state = self.carla_source.get_controlled_light_state() or ""
                         _by_motion = self.carla_source.get_controlled_light_states() or {}
-                    if _sim_state:
-                        traffic_light_state = _sim_state
-                        self._light_scope = "carla_sim"
-                    # ★方向感知：对向进口的车流有自己的灯态。
-                    #   少了这一步，实测会出现 4 条**假阳性**闯红灯
-                    #   （对向车合法绿灯通过，却因为「受控进口是红灯」被误判）。
+                    traffic_light_state = _sim_state or "unknown"
+                    self._light_scope = "carla_sim" if _sim_state else "carla_sim_unresolved"
                     self._light_state_by_motion = dict(_by_motion or {})
                 except Exception as _e:
+                    traffic_light_state = "unknown"
+                    self._light_scope = "carla_sim_unavailable"
+                    self._light_state_by_motion = {}
                     logger.debug(f"[RealtimeDetector] 读取 CARLA 受控灯态失败: {_e}")
-
             self._light_scope_state = traffic_light_state      # 供 /status 观测
             lane_lines = self._extract_lane_lines(detections)
             
             self.scene_config = {
                 'traffic_light_state': traffic_light_state,
+                # 2026-11-19：行人列表（center/bbox/track_id），
+                # behavior_engine.pedestrian_crossing 读的就是这个字段。
+                'pedestrians': pedestrians,
                 'traffic_light_scope': getattr(self, '_light_scope', 'frame'),
                 # ★2026-11-07 新增：按车流方向的灯态（CARLA 源下由仿真真值给出）
                 'traffic_light_state_by_motion': dict(
@@ -1753,39 +2513,39 @@ class RealtimeViolationDetector:
                     except Exception as _e:
                         logger.debug(f"[RealtimeDetector] 提前推送失败（不影响主流程）: {_e}")
                     
-                    frame_base64 = self._frame_to_base64(frame)
-                    annotated_frame = self._draw_detection_boxes(
-                        frame.copy(), detections, self.tracked_vehicles,
-                        violations=violations)
-                    annotated_base64 = self._frame_to_base64(annotated_frame)
-                    
-                    consult_type = self.cloud_collaborator.should_consult_cloud({
-                        'violation_type': violations[0].get('violation_type'),
-                        'confidence': highest_conf,
-                        'detections': detections,
-                        'success': True
-                    })
-                    
-                    if consult_type and RUNTIME_SETTINGS.get("cloud_consult", True):
-                        # 异步化（2026-10-03 由 DSH 改）：原先在此同步调用云端
-                        # （1-5 秒）会长期占用 process_lock，导致大量帧被丢弃。
-                        # 现在只入队，由独立 worker 线程执行，检测循环立即继续。
-                        try:
-                            context_frames = self.get_context_frames()
-                            self.submit_cloud_consult(
-                                frame_base64, annotated_base64,
-                                {'violation_type': violations[0].get('violation_type'),
-                                 'confidence': highest_conf},
-                                consult_type, context_frames, detections)
-                        except Exception as e:
-                            logger.warning(f"[RealtimeDetector] 云端咨询入队失败: {e}")
-
-                    self._save_violation_evidence(frame, violations)
+                    # ★2026-11-28 P1：4K base64 / 画框 / imwrite / 落库全部移出感知线程。
+                    #   旧实现无条件先算两份 4K base64（cloud_consult 关掉也白算），
+                    #   再 4K 画框 + imwrite + 逐条落库，单帧 200~400 ms，且全在
+                    #   process_lock 内。现在只投递一个 job。
+                    self._enqueue_evidence(
+                        frame, detections, violations,
+                        highest_conf=highest_conf,
+                        tracked_snapshot=dict(self.tracked_vehicles or {}),
+                    )
                 else:
                     # 本帧没有违规：清空，避免上一帧的红框残留（2026-10-02 由 DSH 新增）
                     self._last_violations = []
             else:
                 self._last_violations = []
+
+            # ★2026-11-19：行人闯红灯判定。
+            #   放在事件引擎之前，保证"违规红框"当帧就生效（渲染用的是
+            #   last_detection_result 里的 det['is_violation']）。
+            try:
+                _ped_v = self._judge_pedestrian_red_light(
+                    pedestrians, pedestrian_dets,
+                    (getattr(self, '_scene_annotation', None) or {}).get('crosswalk_zones'),
+                    traffic_light_state)
+                if _ped_v:
+                    result['violation_detected'] = True
+                    result['violations'] = list(result.get('violations') or []) + _ped_v
+                    self._last_violations = list(self._last_violations or []) + _ped_v
+                    try:
+                        self._push_recent_violations(_ped_v)
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.warning(f"[RealtimeDetector] 行人闯红灯判定失败: {e}")
 
             # GPT 升级 M06: 调用交通事件引擎（叠加层，不影响现有违规流程）
             # ★2026-10-11 由 DSH 新增耗时观测：用户反馈"告警栏比画面标注慢"，
@@ -1811,6 +2571,11 @@ class RealtimeViolationDetector:
         except Exception as e:
             logger.error(f"[RealtimeDetector] 帧处理失败: {e}")
 
+        _stage['total_ms'] = round((time.perf_counter() - _t_frame) * 1000.0, 1)
+        try:
+            self._stage = _stage
+        except Exception:
+            pass
         return result
 
     # ------------------------------------------------------------------
@@ -1927,23 +2692,31 @@ class RealtimeViolationDetector:
 
     def _buffer_frame(self, frame):
         """将当前帧写入循环缓存（携带最近检测结果，graceful degradation）"""
+        # ★2026-11-28：轻演示没有事件引擎/事件视频，环形缓存没有消费者。
+        #   实测 300 帧 × 960 在 ~25 秒填满后，YOLO 单帧从 35 ms 掉到
+        #   120~140 ms（GPU 时钟 2400 MHz 也一样）；关掉缓存即可恢复。
+        #   完整模式（DEMO_MODE=0）保留原行为。
+        if getattr(self, 'demo_mode', False):
+            return
         if self.frame_buffer is None or frame is None:
             return
         try:
             with self.lock:
                 last_result = self.last_detection_result or {}
-            self.frame_buffer.add(
-                # ★2026-10-06 修正：原先写死 time.time()（墙钟），
-                # 与 event.trigger_time（现已是视频时间）不同源 ->
-                # extract_event_clip 的窗口取不到正确帧。统一走 self._now()。
-                self._now(),
-                frame,
-                {
+            # ★2026-11-28：轻演示不存逐帧 tracked_vehicles 元数据。
+            #   300 帧 × 30 辆车 × 30 点 history 会在 25 秒内堆出几十万个
+            #   小 dict，GC 全量扫描把 YOLO 单帧从 35 ms 拖到 130 ms（实测：
+            #   0~40 秒 11.9 fps，缓冲区满后掉到 4~5 fps）。
+            #   事件视频在轻演示里本来就不生成，元数据没有消费者。
+            if getattr(self, 'demo_mode', False):
+                meta = {}
+            else:
+                meta = {
                     'detections': last_result.get('detections', []),
                     'tracked_vehicles': list(self.tracked_vehicles.values()),
                     'scene_config': self.scene_config,
                 }
-            )
+            self.frame_buffer.add(self._now(), frame, meta)
         except Exception as e:
             logger.warning(f"[RealtimeDetector] 循环缓存写入失败: {e}")
 
@@ -1964,6 +2737,12 @@ class RealtimeViolationDetector:
             return
         if self.event_engine is None:
             return
+        # ★2026-11-28：轻演示不做事件引擎（规则插件 + 落库）。
+        #   实测事件累积到 60~90 条时，YOLO 单帧从 35 ms 涨到 120~150 ms；
+        #   即使不启生命周期线程，事件引擎每帧跑插件/写库仍在拖 GIL。
+        #   违规红框/右栏告警仍由 process_frame 前半段的规则/行为引擎给出。
+        if getattr(self, 'demo_mode', False):
+            return
         try:
             new_events = self.event_engine.process_frame(
                 frame,
@@ -1979,6 +2758,15 @@ class RealtimeViolationDetector:
                     self.active_events[event.event_id] = event
                 with self._event_evidence_condition:
                     self._pending_event_evidence.add(event.event_id)
+
+                # ★2026-11-28 P1：轻演示不做事件生命周期（片段/DB/云端）。
+                #   实测事件可达 7~9 个/分钟，每个线程 sleep 5s 后抽 300 帧、
+                #   写 DB；60+ 个线程滚动醒来会持续抢 GIL，把 YOLO 单帧从
+                #   33 ms 拖到 125 ms（GPU 时钟 1890 MHz 也一样）。
+                #   事件仍写入 active_events / 事件引擎，UI 可看到；只是不留视频/证据。
+                if getattr(self, 'demo_mode', False):
+                    self._mark_event_evidence_complete(event.event_id)
+                    continue
 
                 # 异步处理：先固定事件证据，再提交云端 AI 分析
                 thread = threading.Thread(
@@ -2070,7 +2858,30 @@ class RealtimeViolationDetector:
                                 _ev_fps = max(5, min(60, _ev_fps))
                         except (TypeError, ValueError, IndexError):
                             _ev_fps = Config.FRAME_BUFFER_FPS
-                    saved = self.frame_buffer.save_event_video(clip, video_path, fps=_ev_fps)
+                    # ★2026-11-28 P1：轻演示模式不编码事件视频。
+                    #   实测每个事件 ~120 帧、960 宽 ~4 ms/帧，且事件可达 7~9 个/分钟，
+                    #   单 worker 也会长期占用一个核；跟踪闸门先把它关掉。
+                    #   DEMO_MODE=0 时恢复完整事件视频。
+                    if getattr(self, 'demo_mode', False):
+                        saved = ""
+                        logger.debug("[RealtimeDetector] 轻演示模式：跳过事件视频编码 %s",
+                                     event.event_id)
+                    else:
+                        _enc_wait_t0 = time.monotonic()
+                        if not self._encode_sem.acquire(timeout=30):
+                            logger.warning("[RealtimeDetector] 事件 %s 编码排队超时，跳过",
+                                           event.event_id)
+                            saved = ""
+                        else:
+                            try:
+                                saved = self.frame_buffer.save_event_video(
+                                    clip, video_path, fps=_ev_fps)
+                            finally:
+                                self._encode_sem.release()
+                                _enc_ms = (time.monotonic() - _enc_wait_t0) * 1000.0
+                                if _enc_ms > 5000:
+                                    logger.warning("[RealtimeDetector] 事件 %s 编码等待+执行 %.0f ms",
+                                                   event.event_id, _enc_ms)
                     if saved:
                         event.event_video_path = saved
                         # 选取关键帧（用首/中/尾三帧）
@@ -2090,7 +2901,8 @@ class RealtimeViolationDetector:
                         except Exception as _e:
                             logger.debug(f"[RealtimeDetector] 证据链(录后)落库失败: {_e}")
                     else:
-                        logger.warning(f"[RealtimeDetector] 事件 {event.event_id} 视频保存失败")
+                        if not getattr(self, 'demo_mode', False):
+                            logger.warning(f"[RealtimeDetector] 事件 {event.event_id} 视频保存失败")
                 except Exception as e:
                     logger.warning(f"[RealtimeDetector] 事件 {event.event_id} 视频提取失败: {e}")
 
@@ -2107,7 +2919,8 @@ class RealtimeViolationDetector:
             # 放在最前面：它是**总闸**，优先于下面"数值类是否值得送审"的判断。
             # --------------------------------------------------------------
             try:
-                _do_cloud_review = bool(RUNTIME_SETTINGS.get("cloud_review", True))
+                _do_cloud_review = (bool(RUNTIME_SETTINGS.get("cloud_review", True))
+                                    and not getattr(self, 'demo_mode', False))
             except Exception:
                 _do_cloud_review = True
             if not _do_cloud_review:
@@ -2376,15 +3189,22 @@ class RealtimeViolationDetector:
 
     def _yolo_detect(self, frame):
         try:
-            _, img_encoded = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-            img_base64 = base64.b64encode(img_encoded).decode('utf-8')
-            data_url = f"data:image/jpeg;base64,{img_base64}"
-            
-            result = multi_model_detect(data_url, conf_threshold=Config.CONFIDENCE_THRESHOLD)
+            # ★2026-11-19：直接把 ndarray 传下去。
+            #   原实现先把整帧编成 JPEG、再 base64 成 data URL，而
+            #   multi_model_detect 第一件事就是 _process_image_input() 把它
+            #   **解码回 ndarray** —— 1200x1100 的一次 imencode 约 23ms，
+            #   每帧白扔一次，纯浪费（decode 再省一次）。
+            #   _process_image_input 对 ndarray 直接返回，四个模型共用同一份。
+            result = multi_model_detect(frame, conf_threshold=Config.CONFIDENCE_THRESHOLD, source_type=self.source_type)
             if result.get('success'):
                 return result.get('all_detections', [])
         except Exception as e:
-            logger.error(f"[RealtimeDetector] YOLO检测失败: {e}")
+            _msg = str(e)
+            if 'out of memory' in _msg.lower() or 'cuda' in _msg.lower():
+                self._oom_count = int(getattr(self, '_oom_count', 0)) + 1
+                logger.warning(f"[RealtimeDetector] 推理疑似 CUDA/OOM 失败（累计 {self._oom_count}）: {_msg[:200]}")
+            else:
+                logger.error(f"[RealtimeDetector] YOLO检测失败: {e}")
         return []
 
     def set_class_filter_mode(self, mode):
@@ -2514,21 +3334,21 @@ class RealtimeViolationDetector:
         return base64.b64encode(img_encoded).decode('utf-8')
 
     def _active_model_sequence(self):
-        """当前多模型检测实际生效的序列（供 /status 观测）
-
-        数据源是 image_recognizer.ACTIVE_MODEL_SEQUENCE（multi_model_detect 每次
-        调用刷新）；若还没跑过任何一帧，则按环境变量推算，保证"启动即可观测"。
-        """
+        """当前多模型检测实际生效的序列（供 /status 观测）。"""
         try:
             from image_recognizer import ACTIVE_MODEL_SEQUENCE as _seq
             if _seq:
                 return list(_seq)
         except Exception:
             pass
-        _want = (os.environ.get('YOLO_MODEL_SEQUENCE') or '').strip()
-        if _want:
-            return [k.strip() for k in _want.split(',') if k.strip()]
-        return ['vehicle', 'traffic_light', 'helmet', 'lane', 'license_plate']
+        try:
+            from realtime_detector import get_effective_model_sequence
+            return get_effective_model_sequence()
+        except Exception:
+            _want = (os.environ.get('YOLO_MODEL_SEQUENCE') or '').strip()
+            if _want:
+                return [k.strip() for k in _want.split(',') if k.strip()]
+            return ['vehicle', 'traffic_light', 'helmet', 'lane']
 
     def _predict_boxes(self, tracked_vehicles):
         """按「距上次检测过了多久」外推每辆车的框位置（**仅供显示**）
@@ -2639,7 +3459,16 @@ class RealtimeViolationDetector:
                         sx *= max_shift / n
                         sy *= max_shift / n
                     nv = dict(v)
-                    nv['bbox'] = [x1 + sx, y1 + sy, x2 + sx, y2 + sy]
+                    # 外推后必须落在画面内：旧实现只夹位移量，没有夹最终坐标，
+                    # 实测出现过 bbox 左边界 -56.8px 的“框到画面外/空气”。
+                    px1 = max(0.0, min(float(fw), x1 + sx))
+                    py1 = max(0.0, min(float(fh), y1 + sy))
+                    px2 = max(0.0, min(float(fw), x2 + sx))
+                    py2 = max(0.0, min(float(fh), y2 + sy))
+                    if px2 - px1 < 2 or py2 - py1 < 2:
+                        result[key] = v
+                        continue
+                    nv['bbox'] = [px1, py1, px2, py2]
                     nv['_predicted'] = True
                     result[key] = nv
                     observed.append({
@@ -2660,7 +3489,7 @@ class RealtimeViolationDetector:
             return tracked_vehicles
 
     def _draw_detection_boxes(self, frame, detections, tracked_vehicles=None,
-                              violations=None):
+                              violations=None, scale=1.0, traffic_lights=None):
         """在帧上绘制识别框与中文标注
 
         2026-10-02 由 DSH 重写：改用 annotation_renderer.AnnotationRenderer
@@ -2682,7 +3511,8 @@ class RealtimeViolationDetector:
 
         if violations is None:
             violations = getattr(self, "_last_violations", None) or []
-        traffic_lights = getattr(self, "_last_traffic_lights", None) or []
+        if traffic_lights is None:
+            traffic_lights = getattr(self, "_last_traffic_lights", None) or []
 
         # ★★2026-10-09 由 DSH 新增：**绘制侧 ROI 过滤**（设计单 §12.6 问题 1）
         #
@@ -2730,6 +3560,39 @@ class RealtimeViolationDetector:
         # 关闭方式：环境变量 BOX_PREDICTION=0
         if str(os.environ.get('BOX_PREDICTION', '1')).lower() not in ('0', 'false', 'off'):
             tracked_vehicles = self._predict_boxes(tracked_vehicles)
+
+        # 画布已按 scale 缩小：所有绘制坐标同步缩放（只影响显示副本）。
+        if abs(float(scale) - 1.0) > 1e-6:
+            def _scaled_geom(obj):
+                if not isinstance(obj, dict):
+                    return obj
+                item = dict(obj)
+                bbox = item.get('bbox')
+                if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+                    item['bbox'] = [float(v) * scale for v in bbox[:4]]
+                loc = item.get('location')
+                if isinstance(loc, dict):
+                    loc = dict(loc)
+                    for axis in ('x', 'y'):
+                        if isinstance(loc.get(axis), (int, float)):
+                            loc[axis] = float(loc[axis]) * scale
+                    item['location'] = loc
+                evidence = item.get('evidence')
+                if isinstance(evidence, dict):
+                    evidence = dict(evidence)
+                    ebbox = evidence.get('bbox')
+                    if isinstance(ebbox, (list, tuple)) and len(ebbox) >= 4:
+                        evidence['bbox'] = [float(v) * scale for v in ebbox[:4]]
+                    item['evidence'] = evidence
+                return item
+
+            detections = [_scaled_geom(d) for d in (detections or [])]
+            tracked_vehicles = {
+                key: (_scaled_geom(value) if isinstance(value, dict) else value)
+                for key, value in (tracked_vehicles or {}).items()
+            }
+            violations = [_scaled_geom(v) for v in (violations or [])]
+            traffic_lights = [_scaled_geom(t) for t in (traffic_lights or [])]
 
         try:
             cv2.putText  # noqa: B018  仅确认 cv2 可用
@@ -2950,6 +3813,10 @@ class RealtimeViolationDetector:
         """
         interval = float(os.environ.get('PLATE_INTERVAL_SEC', '2.0'))
         now = time.time()
+        # 2026-11-28 P1：演示模式默认不做车牌 OCR（hyperlpr3 逐车 5~150 ms，
+        # 且每 2 s 复制整帧 4K）。需要时设 DEMO_MODE=0。
+        if getattr(self, 'demo_mode', False):
+            return
         if now - getattr(self, '_plate_last_try', 0.0) < interval:
             return
         if getattr(self, '_plate_busy', False):
@@ -3063,6 +3930,72 @@ class RealtimeViolationDetector:
             out.append(v)
         return out
 
+    # 骑手组合判定阈值（2026-11-28）
+    #   实测依据：未礼让行人 315 条事件中，"冲突行人"与车辆是同一个
+    #   track_id、人车中心距 30~45 px、person 框嵌在车辆框内部；
+    #   被判车辆 100% 是 car（电瓶车在 COCO 模型下常被检成 car，
+    #   所以不能靠车型标签区分）。这是 YOLO 对同一辆两轮车同时输出
+    #   person 和车辆两个框，person 类本身就包含骑车人。
+    _RIDER_OVERLAP_RATIO = 0.30
+
+    def _split_riders(self, person_dets, detections):
+        """把"骑在车上的人"从行人集合里摘出来（2026-11-28）。
+
+        组合判据（满足其一即视为骑车人，不参与行人规则）：
+          · person 框中心点落在任一车辆框内部；
+          · person 框与任一车辆框的相交面积 / person 框面积 >= ratio。
+
+        为什么按几何组合而不按车型：见 _RIDER_OVERLAP_RATIO 的实测依据。
+
+        只影响行人规则和行人流量统计；检测框照常渲染，车辆跟踪不受影响。
+
+        返回 (kept_person_dets, rider_dets)。
+        """
+        if not person_dets:
+            return [], []
+
+        vehicle_boxes = []
+        for d in detections or []:
+            if d.get('class_name') not in VEHICLE_CLASSES:
+                continue
+            bb = d.get('bbox') or []
+            if len(bb) < 4:
+                continue
+            try:
+                vehicle_boxes.append(tuple(float(v) for v in bb[:4]))
+            except (TypeError, ValueError):
+                continue
+
+        if not vehicle_boxes:
+            return list(person_dets), []
+
+        ratio = float(self._RIDER_OVERLAP_RATIO)
+        kept, riders = [], []
+        for d in person_dets:
+            bb = d.get('bbox') or []
+            if len(bb) < 4:
+                continue
+            try:
+                px1, py1, px2, py2 = (float(v) for v in bb[:4])
+            except (TypeError, ValueError):
+                continue
+            p_area = max(1.0, (px2 - px1) * (py2 - py1))
+            pcx, pcy = (px1 + px2) / 2.0, (py1 + py2) / 2.0
+            combined = False
+            for vx1, vy1, vx2, vy2 in vehicle_boxes:
+                # 人在车里 / 人在车上
+                if vx1 <= pcx <= vx2 and vy1 <= pcy <= vy2:
+                    combined = True
+                    break
+                ix1, iy1 = max(px1, vx1), max(py1, vy1)
+                ix2, iy2 = min(px2, vx2), min(py2, vy2)
+                if ix2 > ix1 and iy2 > iy1:
+                    if ((ix2 - ix1) * (iy2 - iy1)) / p_area >= ratio:
+                        combined = True
+                        break
+            (riders if combined else kept).append(d)
+        return kept, riders
+
     def _attach_track_ids(self, detections, iou_threshold: float = 0.12):
         """把追踪得到的 track_id 回填到检测框上（2026-10-03 由 DSH 新增）
 
@@ -3129,129 +4062,362 @@ class RealtimeViolationDetector:
         except Exception as e:
             logger.debug(f"[RealtimeDetector] track_id 回填失败: {e}")
 
-    def get_annotated_jpeg(self, quality: int = 80) -> bytes:
-        """返回当前帧的带框 JPEG，**同一帧只画一次、编码一次**。
+    # ------------------------------------------------------------------
+    # 显示渲染线程（2026-11-19 新增：渲染与推理、推流彻底解耦）
+    # ------------------------------------------------------------------
+    # 为什么要单开一个线程（全部来自实测，不是推测）：
+    #   1200x1100 一帧画 14 个框 = 21.6ms，JPEG(q80) = 23.2ms，合计 44.8ms。
+    #   而 /stream 的生成器每轮只 sleep 50ms —— 45ms 的活塞进 50ms 的节拍，
+    #   实测流只能到 10fps；并且画框全程持有 self.lock，和采集线程的
+    #   cap.read() 抢同一把锁。
+    #
+    #   推理那一侧**早就不阻塞显示了**（get_annotated_frame 只读
+    #   last_detection_result，从不等 YOLO）。瓶颈一直在"渲染"这一级。
+    #
+    # 现在的分工：
+    #   采集线程   -> 读帧、更新 current_frame / frame_count
+    #   推理线程   -> 跑模型、写 last_detection_result
+    #   渲染线程   -> 帧号变了就画一次、编码一次，发布 bytes（固定节拍）
+    #   MJPEG 客户端 -> 只发发布出来的 bytes，一个字都不画
+    def _ensure_display_thread(self):
+        """幂等启动显示渲染线程（daemon）"""
+        with self._display_start_lock:
+            th = getattr(self, '_display_thread', None)
+            if th is not None and th.is_alive():
+                return
+            th = threading.Thread(target=self._display_loop, daemon=True,
+                                  name="display-render")
+            self._display_thread = th
+            th.start()
+        logger.info("[RealtimeDetector] 显示渲染线程已启动（目标 %.0f fps）",
+                    float(self._display_fps_target or 25.0))
 
-        ★2026-11-18 新增（性能）：
-          原 /api/realtime/stream 对每个客户端、每一轮都调 get_annotated_frame
-          重新画框，再各自 cv2.imencode。两个客户端就是两倍 CPU；而画框要持
-          self.lock，直接和检测线程抢锁 —— 实测端到端只有 2.43 fps，
-          但四个模型本身只要 67ms。瓶颈在这里，不在模型。
+    def _display_loop(self):
+        interval = 1.0 / max(1.0, float(self._display_fps_target or 25.0))
+        rendered = 0
+        window_ts = time.time()
+        while True:
+            t0 = time.time()
+            try:
+                fid = int(self.frame_count or 0)
+                # 帧号没变就不重画：未启动 / 视频卡住时几乎不占 CPU。
+                # _display_frame_id < 0 表示"必须重画一次"（启动、停止时置回 -1）。
+                if fid != self._display_frame_id or self._display_frame_id < 0:
+                    jpg = self._render_display_jpeg()
+                    if jpg:
+                        with self._display_lock:
+                            self._display_jpeg = jpg
+                            self._display_frame_id = fid
+                            self._display_seq += 1
+                        rendered += 1
+                now = time.time()
+                if now - window_ts >= 1.0:
+                    self._display_fps = rendered / (now - window_ts)
+                    rendered = 0
+                    window_ts = now
+            except Exception as e:
+                logger.warning(f"[RealtimeDetector] 显示渲染异常: {e}")
+            elapsed = time.time() - t0
+            time.sleep(max(0.0, interval - elapsed))
 
-          现在以 frame_count 为版本号缓存：帧没变就直接返回上次的 JPEG 字节，
-          所有客户端共用同一份。慢客户端也不会拖累其它人。
+    def _display_snapshot(self):
+        """短暂持锁取渲染所需的三个引用；画框在锁外做（别搬回锁里）"""
+        with self.lock:
+            frame = self.current_frame
+            result = self.last_detection_result
+            tracked = self.tracked_vehicles
+        return frame, result, tracked or {}
+
+    def _render_display_jpeg(self, quality: int = 80) -> bytes:
+        _t0 = time.perf_counter()
+        frame, result, tracked = self._display_snapshot()
+        try:
+            _w = int(os.environ.get('DISPLAY_WIDTH', '800') or 800)
+        except (TypeError, ValueError):
+            _w = 800
+        # ★★2026-11-28：先缩到显示宽度再画框。
+        #   以前是在 4K 上画完再缩：PIL 中文标注在 4096x2160 上单帧 draw ~144ms，
+        #   resize 又 ~77ms，显示线程 5Hz 就吃掉一个 CPU 核，检测帧率被 GIL
+        #   拖到 0.3~0.8 FPS（实测）。缩到 800 宽后画框成本降到个位数毫秒。
+        scale = 1.0
+        if frame is not None and _w > 0 and frame.shape[1] > _w:
+            scale = _w / float(frame.shape[1])
+            frame = cv2.resize(
+                frame, (int(frame.shape[1] * scale), int(frame.shape[0] * scale)),
+                interpolation=cv2.INTER_AREA)
+        _t1 = time.perf_counter()
+        if frame is None:
+            disp = self._diagnostic_display_frame()
+        else:
+            disp = self._render_annotated(frame, result, tracked, scale=scale)
+        _t2 = time.perf_counter()
+
+        # 兜底：诊断帧或调用方放宽比例时仍按显示宽度缩小。
+        try:
+            if _w > 0 and disp is not None and disp.shape[1] > _w:
+                _s = _w / float(disp.shape[1])
+                disp = cv2.resize(
+                    disp, (int(disp.shape[1] * _s), int(disp.shape[0] * _s)),
+                    interpolation=cv2.INTER_AREA)
+        except Exception as e:
+            logger.debug(f"[RealtimeDetector] 显示帧缩放失败（按原尺寸发）: {e}")
+        _t3 = time.perf_counter()
+
+        try:
+            ok, buf = cv2.imencode('.jpg', disp,
+                                   [int(cv2.IMWRITE_JPEG_QUALITY), int(os.environ.get('DISPLAY_JPEG_QUALITY', '70'))])
+            data = buf.tobytes() if ok else b''
+        except Exception as e:
+            logger.warning(f"[RealtimeDetector] 显示帧编码失败: {e}")
+            return b''
+        _t4 = time.perf_counter()
+
+        # 分段耗时暴露到 /status：调帧率时先看数据，别猜是哪一段慢。
+        self._display_stats = {
+            'resize_ms': round((_t1 - _t0) * 1000, 1),
+            'draw_ms': round((_t2 - _t1) * 1000, 1),
+            'post_resize_ms': round((_t3 - _t2) * 1000, 1),
+            'encode_ms': round((_t4 - _t3) * 1000, 1),
+            'scale': round(scale, 4),
+            'width': int(disp.shape[1]) if disp is not None and disp.ndim >= 2 else 0,
+            'height': int(disp.shape[0]) if disp is not None and disp.ndim >= 2 else 0,
+            'bytes': len(data),
+        }
+        return data
+
+    # ------------------------------------------------------------------
+    # 行人闯红灯（2026-11-19 新增）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _point_in_polygon(x, y, poly):
+        """射线法：点是否在多边形内"""
+        n = len(poly)
+        if n < 3:
+            return False
+        inside = False
+        j = n - 1
+        for i in range(n):
+            try:
+                xi, yi = float(poly[i][0]), float(poly[i][1])
+                xj, yj = float(poly[j][0]), float(poly[j][1])
+            except (TypeError, ValueError, IndexError):
+                return False
+            if ((yi > y) != (yj > y)) and (
+                    x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi):
+                inside = not inside
+            j = i
+        return inside
+
+    def _point_in_any_zone(self, pt, zones):
+        try:
+            x, y = float(pt[0]), float(pt[1])
+        except (TypeError, ValueError, IndexError):
+            return False
+        for z in zones or []:
+            if isinstance(z, (list, tuple)) and len(z) >= 3 \
+                    and self._point_in_polygon(x, y, z):
+                return True
+        return False
+
+    def _judge_pedestrian_red_light(self, pedestrians, ped_dets,
+                                    crosswalk_zones, light_state):
+        """行人闯红灯：行人中心在斑马线内，且**受控方向机动车灯**为绿/黄。
+
+        为什么这么判：系统只有一个灯态来源 —— ROI 内那盏受控方向机动车灯，
+        没有人行灯通道。机动车绿灯意味着行人方向应为红，此时还走在斑马线上
+        就是闯红灯。这是简化模型，主要误差来自"站在斑马线边缘等灯的人"。
+
+        两道门（项目铁律：场景几何没标注就不判）：
+          · crosswalk_zones 为空      -> 禁用，状态 disabled_no_crosswalk
+          · 灯态为空（ROI 没标/判色失败）-> 禁用，状态 disabled_no_light
+
+        上报节流：红框每帧都画（is_violation 持续为真），但违规**上报**最多
+        每 5 秒一次，否则持久闯红灯会把 violation_count 刷爆。
         """
-        import cv2
-        lock = getattr(self, '_jpeg_lock', None)
-        if lock is None:
-            self._jpeg_lock = threading.Lock()
-            lock = self._jpeg_lock
-        with lock:
-            fid = int(getattr(self, 'frame_count', 0) or 0)
-            if getattr(self, '_cached_jpeg_id', -1) == fid:
-                cached = getattr(self, '_cached_jpeg', None)
-                if cached:
-                    return cached
-            frame = self.get_annotated_frame()
-            if frame is None:
-                return b''
-            ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
-            if not ok:
-                return b''
-            data = buf.tobytes()
-            self._cached_jpeg_id = fid
-            self._cached_jpeg = data
+        self._ped_rule_status = 'ok'
+        if not pedestrians or not ped_dets:
+            self._ped_rule_status = 'no_pedestrians'
+            return []
+        if not crosswalk_zones:
+            self._ped_rule_status = 'disabled_no_crosswalk'
+            return []
+        if light_state not in ('green', 'yellow'):
+            self._ped_rule_status = 'disabled_no_light' if not light_state else 'ok'
+            return []
+
+        _hit = []
+        for p in pedestrians:
+            if not self._point_in_any_zone(p.get('center'), crosswalk_zones):
+                continue
+            p['is_violation'] = True
+            _b = list(p.get('bbox') or [])
+            for d in ped_dets:
+                if list(d.get('bbox') or []) == _b:
+                    d['is_violation'] = True
+            _hit.append(p)
+
+        if not _hit:
+            return []
+
+        self._ped_rule_status = 'active'
+        self._ped_violation_count = int(getattr(self, '_ped_violation_count', 0)) + len(_hit)
+        # 上报节流：5 秒内只产生一次 violations（红框不受影响）
+        _now = time.time()
+        if _now - float(getattr(self, '_ped_viol_last_ts', 0.0) or 0.0) < 5.0:
+            return []
+        self._ped_viol_last_ts = _now
+        return [{
+            'violation_type': 'pedestrian_red_light',
+            'violation_type_cn': '行人闯红灯',
+            'confidence': 0.8,
+            'bbox': list(p.get('bbox') or []),
+            'vehicle_id': None,
+            'source': 'pedestrian_rule',
+        } for p in _hit]
+
+    def _diagnostic_display_frame(self):
+        """没有视频帧时给前端的占位画面（永不返回 None）"""
+        status = ("Not Started (Qing Dian Kai Shi Jian Ce)" if not self.running
+                  else "No Frame (She Xiang Tou Lian Zhong)")
+        lines = [
+            f"[STATUS] {status}",
+            f"running={self.running}  frame_count={self.frame_count}",
+            "",
+            "Tip A (AI检测页 /ai-detect): call POST /api/realtime/start first",
+            "Tip B (实时监控页 /realtime): click '开始检测' button (not this stream)",
+            "Tip C: close apps using camera (WeChat / Teams / Zoom)",
+            "Tip D: on Windows the preferred backend is cv2.CAP_DSHOW",
+        ]
+        return self._make_diagnostic_frame(
+            title='NO VIDEO FRAME - SHE XIANG TOU WEI JIA ZAI',
+            lines=lines,
+            bg_color=(60, 30, 10),  # 深蓝灰（不会被误认为橙色）
+        )
+
+    def _render_annotated(self, frame, result, tracked_vehicles, scale=1.0):
+        """画框 + 违规文字 + 帧率角标。**不持锁**：调用方已取好快照。
+
+        `scale` != 1 表示 frame 已经按该比例缩小，框坐标要同步缩放后再画。
+        """
+        out = frame.copy()
+        if result:
+            detections = result.get('detections', []) or []
+            try:
+                out = self._draw_detection_boxes(out, detections, tracked_vehicles,
+                                                 scale=scale)
+            except Exception as e:
+                logger.debug(f"[RealtimeDetector] 画框失败（仅影响显示）: {e}")
+
+            all_violations = []
+            for behavior in (result.get('behaviors') or []):
+                if behavior.get('is_violation'):
+                    all_violations.append({
+                        'violation_type_cn': behavior.get('behavior_type_cn',
+                                                          behavior.get('behavior_type')),
+                        'confidence': behavior.get('confidence', 0),
+                        'vehicle_id': behavior.get('vehicle_id')
+                    })
+            for vio in (result.get('violations') or []):
+                if vio.get('source') != 'behavior_engine':
+                    all_violations.append({
+                        'violation_type_cn': vio.get('violation_type_cn',
+                                                     vio.get('violation_type')),
+                        'confidence': vio.get('confidence', 0),
+                        'vehicle_id': None
+                    })
+
+            if all_violations:
+                # 中文必须走 PIL 渲染器：cv2.putText 的 Hershey 字体没有中文字形，
+                # 直接画会变成 "?"（2026-10-02 修过）。
+                try:
+                    from annotation_renderer import get_renderer
+                    _r = get_renderer()
+                    _items = []
+                    for idx, vio in enumerate(all_violations[:3]):
+                        y_offset = 25 + idx * 22
+                        vehicle_info = (f"(车{vio.get('vehicle_id')})"
+                                        if vio.get('vehicle_id') else "")
+                        # 不用 ⚠ 等 emoji（微软雅黑无该字形，会渲染成方框）
+                        text = (f"【违规】{vio.get('violation_type_cn')}{vehicle_info} "
+                                f"{vio.get('confidence', 0):.2f}")
+                        _items.append((text, 10, y_offset, (255, 255, 255),
+                                       (60, 60, 235), 18))
+                    out = _r.draw_texts(out, _items)
+                except Exception as e:
+                    logger.debug(f"[RealtimeDetector] 违规告警文本绘制失败: {e}")
+
+        # 角标分开报：DET = 推理帧率，DISP = 显示帧率。
+        # 只写一个数字的话，读的人会把它当成画面帧率 —— 之前就是这么误读的。
+        _det = self._detect_fps_value()
+        _disp = float(getattr(self, '_display_fps', 0.0) or 0.0)
+        cv2.putText(out, f"DET {_det:.1f}fps  DISP {_disp:.1f}fps",
+                    (10, out.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5, (0, 255, 0), 2)
+        return out
+
+    def _update_capture_stats(self, **values):
+        """采集循环分段耗时 EMA（/status 的 capture_stats，调帧率先看数据）。"""
+        stats = getattr(self, '_capture_stats', None)
+        if stats is None:
+            stats = self._capture_stats = {}
+        for key, value in values.items():
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            old = float(stats.get(key) or 0.0)
+            stats[key] = round(value if old <= 0 else 0.8 * old + 0.2 * value, 1)
+
+    def _detect_fps_value(self) -> float:
+        """推理帧率（processed_frames 增量 EMA）—— **不是**显示帧率
+
+        注意：时间基准只在**真正算过一次**之后才前移。若每次调用都刷新 ts
+        （本方法被渲染线程以 20Hz 调用），`now - ts` 永远不到 1 秒，
+        速率就永远算不出来 —— 第一版就是这么写的，实测 detect_fps 恒为 0。
+        """
+        try:
+            now = time.time()
+            cnt = int(self.processed_count or 0)
+            ts = float(getattr(self, '_fps_ema_ts', 0.0) or 0.0)
+            prev = int(getattr(self, '_fps_ema_cnt', 0) or 0)
+            ema = float(getattr(self, '_fps_ema', 0.0) or 0.0)
+            if ts <= 0:
+                self._fps_ema_ts, self._fps_ema_cnt = now, cnt
+            elif (now - ts) >= 1.0:
+                rate = (cnt - prev) / (now - ts)
+                if 0 <= rate < 200:
+                    ema = rate if ema <= 0 else 0.65 * ema + 0.35 * rate
+                self._fps_ema, self._fps_ema_ts, self._fps_ema_cnt = ema, now, cnt
+            if ema > 0:
+                return float(ema)
+            return float(getattr(self.fps_monitor, 'avg_fps', 0.0) or 0.0)
+        except Exception:
+            return 0.0
+
+    def get_display_snapshot(self):
+        """(seq, jpeg_bytes)：给 MJPEG 客户端用。O(1)，不做任何重活。"""
+        self._ensure_display_thread()
+        with self._display_lock:
+            return self._display_seq, self._display_jpeg
+
+    def get_display_jpeg(self) -> bytes:
+        self._ensure_display_thread()
+        with self._display_lock:
+            return self._display_jpeg
+
+    def get_annotated_jpeg(self, quality: int = 80) -> bytes:
+        """兼容旧调用点：优先用渲染线程发布的那份，没有才现场渲一次。"""
+        data = self.get_display_jpeg()
+        if data:
             return data
+        return self._render_display_jpeg(quality)
 
     def get_annotated_frame(self):
-        with self.lock:
-            if self.current_frame is None:
-                # 关键修复：永不返回 None，避免 MJPEG 前端 img 元素显示橙色/空白异常画面
-                status = "Not Started (Qing Dian Kai Shi Jian Ce)" if not self.running else "No Frame (She Xiang Tou Lian Zhong)"
-                lines = [
-                    f"[STATUS] {status}",
-                    f"running={self.running}  frame_count={self.frame_count}",
-                    "",
-                    "Tip A (AI检测页 /ai-detect): call POST /api/realtime/start first",
-                    "Tip B (实时监控页 /realtime): click '开始检测' button (not this stream)",
-                    "Tip C: close apps using camera (WeChat / Teams / Zoom)",
-                    "Tip D: on Windows the preferred backend is cv2.CAP_DSHOW",
-                ]
-                return self._make_diagnostic_frame(
-                    title='NO VIDEO FRAME - SHE XIANG TOU WEI JIA ZAI',
-                    lines=lines,
-                    bg_color=(60, 30, 10),  # 深蓝灰（不会被误认为橙色）
-                )
-
-            frame = self.current_frame.copy()
-            tracked_vehicles = self.tracked_vehicles
-            
-            if self.last_detection_result:
-                detections = self.last_detection_result.get('detections', [])
-                frame = self._draw_detection_boxes(frame, detections, tracked_vehicles)
-                
-                behaviors = self.last_detection_result.get('behaviors', [])
-                violations = self.last_detection_result.get('violations', [])
-                
-                all_violations = []
-                for behavior in behaviors:
-                    if behavior.get('is_violation'):
-                        all_violations.append({
-                            'violation_type_cn': behavior.get('behavior_type_cn', behavior.get('behavior_type')),
-                            'confidence': behavior.get('confidence', 0),
-                            'vehicle_id': behavior.get('vehicle_id')
-                        })
-                
-                for vio in violations:
-                    if vio.get('source') != 'behavior_engine':
-                        all_violations.append({
-                            'violation_type_cn': vio.get('violation_type_cn', vio.get('violation_type')),
-                            'confidence': vio.get('confidence', 0),
-                            'vehicle_id': None
-                        })
-                
-                if all_violations:
-                    # 2026-10-02 由 DSH 修复：原先用 cv2.putText 画中文，
-                    # OpenCV Hershey 字体无中文字形 -> 实际显示为 "?" 乱码。
-                    # 改用 annotation_renderer（PIL + 中文字体）。
-                    try:
-                        from annotation_renderer import get_renderer
-                        _r = get_renderer()
-                        _items = []
-                        for idx, vio in enumerate(all_violations[:3]):
-                            y_offset = 25 + idx * 22
-                            vehicle_info = f"(车{vio.get('vehicle_id')})" if vio.get('vehicle_id') else ""
-                            # 注意：不使用 ⚠ 等 emoji（微软雅黑无该字形，会渲染成方框）
-                            text = (f"【违规】{vio.get('violation_type_cn')}{vehicle_info} "
-                                    f"{vio.get('confidence', 0):.2f}")
-                            _items.append((text, 10, y_offset, (255, 255, 255),
-                                           (60, 60, 235), 18))
-                        frame = _r.draw_texts(frame, _items)
-                    except Exception as e:
-                        logger.debug(f"[RealtimeDetector] 违规告警文本绘制失败: {e}")
-            
-            status = self.get_status()
-            # ★2026-11-19 修正：原来直接显示 current_fps，那是个毫秒级的瞬时值，
-            #   绝大多数时刻算出来是 0.0，画面上长期挂着 "FPS: 0.0"（误导且难看）。
-            #   改为按 processed_frames 的增量做 1 秒滑窗 EMA，再不行退回 avg_fps。
-            try:
-                _now = time.time()
-                _cnt = int(status.get('processed_frames') or 0)
-                _ts = getattr(self, '_fps_ema_ts', 0.0)
-                _prev = getattr(self, '_fps_ema_cnt', 0)
-                _ema = getattr(self, '_fps_ema', 0.0)
-                if _ts and (_now - _ts) >= 1.0:
-                    _rate = (_cnt - _prev) / (_now - _ts)
-                    if 0 <= _rate < 200:
-                        _ema = _rate if _ema <= 0 else 0.65 * _ema + 0.35 * _rate
-                self._fps_ema, self._fps_ema_ts, self._fps_ema_cnt = _ema, _now, _cnt
-                _show = _ema if _ema > 0 else float(status.get('avg_fps') or 0.0)
-            except Exception:
-                _show = float(status.get('avg_fps') or 0.0)
-            fps_text = f"FPS: {_show:.1f}"
-            cv2.putText(frame, fps_text, (10, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
-            
-            return frame
+        """兼容旧调用点（同步渲染一次）。/stream 已改走 get_display_snapshot。"""
+        frame, result, tracked = self._display_snapshot()
+        if frame is None:
+            return self._diagnostic_display_frame()
+        return self._render_annotated(frame, result, tracked)
 
     def get_context_frames(self):
         with self.lock:
@@ -3266,7 +4432,7 @@ class RealtimeViolationDetector:
         
         return [self._frame_to_base64(f) if f is not None else None for f in frames]
 
-    def _save_violation_evidence(self, frame, violations):
+    def _save_violation_evidence(self, frame, violations, detections=None):
         """保存违规证据：图片落盘 + **数据库落库（含车牌）** + 通知车主
 
         2026-10-03 由 DSH 重写。原实现**只写图片文件、不写数据库**，
@@ -3298,7 +4464,8 @@ class RealtimeViolationDetector:
             filepath = os.path.join(uploads_dir, filename)
 
             with self.lock:
-                detections = self.last_detection_result.get('detections', []) if self.last_detection_result else []
+                if detections is None:
+                    detections = self.last_detection_result.get('detections', []) if self.last_detection_result else []
                 plates = dict(getattr(self, '_plate_cache', {}) or {})
 
             annotated = self._draw_detection_boxes(frame.copy(), detections)
@@ -3629,14 +4796,25 @@ class RealtimeViolationDetector:
                 self._event_evidence_condition.wait(min(remaining, 0.25))
 
         # 证据已固定（或超时）后再停采集。超时情况下保留缓存，防止后台线程取证时被清空。
-        with self.lock:
-            self.running = False
-            if self.cap is not None:
-                self.cap.release()
+        # ★2026-11-28：释放 cap 必须和采集线程的 read/grab 用同一把 _cap_lock，
+        #   否则可能在 read() 中途 release()（OpenCV 未定义行为）。
+        _cap_to_release = None
+        with self._cap_lock:
+            with self.lock:
+                self.running = False
+                _cap_to_release = self.cap
                 self.cap = None
-            self.current_frame = None
-            self.last_detection_result = None
-            self.frame_cache.clear()
+                self.current_frame = None
+                self.last_detection_result = None
+                self.frame_cache.clear()
+                self._display_objects = []
+                # 让渲染线程重画一次 —— 该显示"未启动"诊断帧，而不是冻结最后一帧
+                self._display_frame_id = -1
+        if _cap_to_release is not None:
+            try:
+                _cap_to_release.release()
+            except Exception as e:
+                logger.warning(f"[RealtimeDetector] 释放采集句柄失败: {e}")
 
         if not timed_out and self.frame_buffer is not None:
             try:
@@ -3646,6 +4824,21 @@ class RealtimeViolationDetector:
 
         if self.event_loop.is_running():
             self.event_loop.call_soon_threadsafe(self.event_loop.stop)
+
+        # 等待采集线程真正退出，确保 CARLA 的 tick lease 在数据源切换前释放。
+        thread = getattr(self, "_detection_thread", None)
+        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
+            thread.join(timeout=8.0)
+        if thread is not None and thread.is_alive():
+            logger.warning("[RealtimeDetector] 检测线程仍在退出，暂不允许切换数据源")
+            return {"success": False, "message": "检测线程仍在退出，请稍后重试切换数据源"}
+
+        if self.source_type == "carla" and self.carla_source is not None:
+            try:
+                self.carla_source.stop_red_light_violator(destroy_actor=True)
+                self._carla_auto_violator_attempted = False
+            except Exception as _e:
+                logger.warning("[RealtimeDetector] 停止 CARLA 演示违规车辆失败: %s", _e)
 
         if timed_out:
             logger.warning("[RealtimeDetector] 停止等待事件证据超时；为避免丢证据，保留循环缓存并阻止立即重启")
@@ -3705,6 +4898,32 @@ class RealtimeViolationDetector:
                 'predicted_boxes': getattr(self, '_last_predicted', []) or [],
                 'prediction_stats': getattr(self, '_pred_stats', {}) or {},
                 'current_fps': round(fps, 2),
+                # 2026-11-19 新增：把两个帧率分开报，别再混着用。
+                #   display_fps = 显示渲染线程实测（画面实际推出去的帧率）
+                #   detect_fps  = 推理线程实测（模型跑完一帧的速率）
+                #   current_fps = 旧字段，1/(now-last_process_time)，只在启动后一瞬间有值，
+                #                 保留是为了不破坏旧调用方，不要拿它当帧率看。
+                'display_fps': round(float(getattr(self, '_display_fps', 0.0) or 0.0), 2),
+                'display_stats': dict(getattr(self, '_display_stats', {}) or {}),
+                'detect_fps': round(self._detect_fps_value(), 2),
+                'capture_stats': dict(getattr(self, '_capture_stats', {}) or {}),
+                # ---- 2026-11-28 P0：分阶段耗时与负载观测 ----
+                'stage_ms': dict(getattr(self, '_stage', {}) or {}),
+                'yolo_timing': _yolo_timing(),
+                'frames_dropped': int(getattr(self, '_frames_dropped', 0) or 0),
+                'skip_ratio': round(
+                    int(getattr(self, '_frames_dropped', 0) or 0)
+                    / max(1, int(self.processed_count or 0)
+                          + int(getattr(self, '_frames_dropped', 0) or 0)), 4),
+                'lock_hold_ms': round(float(getattr(self, '_lock_hold_ms', 0.0) or 0.0), 2),
+                'grabs_per_iteration': int(getattr(self, '_grabs_last', 0) or 0),
+                'loop_epoch': int(getattr(self, '_loop_epoch', 0) or 0),
+                'demo_mode': bool(getattr(self, 'demo_mode', False)),
+                'oom_count': int(getattr(self, '_oom_count', 0) or 0),
+                'python_exe': sys.executable,
+                'ultralytics_version': _ultralytics_version(),
+                'model_device': _model_device_str(),
+                'cuda_ok': _cuda_available(),
                 'avg_fps': round(self.fps_monitor.avg_fps, 2),
                 'total_frames': self.frame_count,
                 'processed_frames': self.processed_count,
@@ -3712,6 +4931,21 @@ class RealtimeViolationDetector:
                 'processing': self.process_lock.locked(),
                 'cache_size': len(self.frame_cache),
                 'tracked_vehicle_count': len(self.tracked_vehicles),
+                'traffic_state_available': self._last_traffic_state is not None,
+                'traffic_state_error': self._live_traffic_error,
+                # 2026-11-19：行人链路。pedestrian_count 是**当前帧检出的行人数**
+                # （行为规则用的就是它）；tracked 是 ByteTrack 维持住的轨迹数，
+                # 低帧率下通常明显更少，仅作观测。
+                'pedestrian_count': len(((self.last_detection_result or {}).get('pedestrians') or [])),
+                # 2026-11-28：本帧被识别为"骑在车上的人"而排除的 person 框数。
+                #   被排除的框不参与未礼让行人 / 行人闯红灯判定，但仍照常渲染。
+                'pedestrian_rider_excluded': int(
+                    (self.last_detection_result or {}).get('pedestrians_rider_excluded', 0) or 0),
+                'pedestrian_tracked_count': len(getattr(self, 'tracked_pedestrians', {}) or {}),
+                # 行人闯红灯规则状态：disabled_no_crosswalk / disabled_no_light
+                # 时不是"没人闯"，是"没条件判" —— 必须能看见，否则就是静默降级。
+                'pedestrian_rule_status': getattr(self, '_ped_rule_status', 'ok'),
+                'pedestrian_violation_count': int(getattr(self, '_ped_violation_count', 0) or 0),
                 # 红绿灯判色统计（2026-10-03 由 DSH 暴露）：
                 #   total       本帧红绿灯检测框数
                 #   none_dropped 被 CNN 判为"非红绿灯"而丢弃的数量（去误检）

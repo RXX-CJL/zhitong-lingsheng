@@ -1,7 +1,15 @@
 <template>
   <div class="violation-list">
-    <el-tabs v-model="activeTab" type="card" class="main-tabs">
-      <el-tab-pane label="违规列表" name="list">
+    <header class="violation-page-head">
+      <div>
+        <span class="violation-page-kicker">证据管理工作区 <i></i> 违规记录</span>
+        <h1>违规记录</h1>
+        <p>管理已生成的违规证据、AI 研判结果与人工审核状态。</p>
+      </div>
+      <el-button @click="$router.push('/events')">查看交通事件 <el-icon><ArrowRight /></el-icon></el-button>
+    </header>
+
+
     <!-- 快速状态筛选 -->
     <div class="quick-filter">
       <el-button-group>
@@ -203,31 +211,21 @@
         />
       </div>
     </el-card>
-      </el-tab-pane>
-      <el-tab-pane label="交通事件" name="events">
-        <EventCenter />
-      </el-tab-pane>
-      <el-tab-pane label="申诉管理" name="appeals">
-        <AppealList />
-      </el-tab-pane>
-    </el-tabs>
+
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getList, update, remove, reanalyze } from '../api'
 import { formatDate } from '../utils/format'
 import TypeTag from '../components/TypeTag.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import ConfidenceBar from '../components/ConfidenceBar.vue'
-import EventCenter from './EventCenter.vue'
-import AppealList from './AppealList.vue'
 
-const activeTab = ref('list')
-
+const route = useRoute()
 const router = useRouter()
 
 const loading = ref(false)
@@ -382,6 +380,8 @@ async function handleReanalyze(row) {
 }
 
 onMounted(() => {
+  const plate = typeof route.query.plate_number === 'string' ? route.query.plate_number.trim() : ''
+  if (plate) searchForm.plate_number = plate
   loadData()
 })
 
@@ -713,4 +713,30 @@ async function handleBatchDelete() {
     }
   }
 }
+.violation-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 20px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #dfe5ec;
+}
+.violation-page-head h1 { margin: 0; color: #1f2d3d; font-size: 24px; line-height: 1.3; font-weight: 700; letter-spacing: -.025em; }
+.violation-page-head p { margin: 6px 0 0; color: #758294; font-size: 13px; }
+@media (max-width: 680px) { .violation-page-head { align-items: flex-start; flex-direction: column; } }
+
+/* Violation evidence management workspace */
+.violation-page-head { position:relative; display:flex; align-items:center; justify-content:space-between; gap:18px; min-height:132px; margin-bottom:17px; padding:24px 27px; overflow:hidden; border:1px solid #203b59; border-radius:15px; background:linear-gradient(112deg,#142940,#203d5e 72%,#2b4d72); box-shadow:0 9px 22px rgba(20,43,69,.1); }
+.violation-page-head h1 { color:#fff; font-size:24px; letter-spacing:-.03em; }
+.violation-page-head p { color:#b9cbe0; font-size:12px; }
+.violation-page-kicker { display:flex; align-items:center; gap:8px; margin-bottom:7px; color:#a9c1dc; font-size:10px; font-weight:750; letter-spacing:.08em; }
+.violation-page-kicker i { width:4px; height:4px; border-radius:50%; background:#8bb8e7; }
+.violation-list .quick-filter { padding:10px 12px; border:1px solid #e1e8f0; border-radius:11px; background:#fff; }
+.violation-list .search-card, .violation-list .table-card { border-radius:12px; border-color:#e1e8f0; box-shadow:0 3px 12px rgba(26,47,73,.025); }
+.violation-list .search-card :deep(.el-card__body) { padding:17px 18px 4px; }
+.violation-list .table-card :deep(.el-card__header) { background:#f8fafc; }
+.violation-list :deep(.el-table th.el-table__cell) { height:46px; background:#f4f7fa; }
+.violation-list :deep(.el-table td.el-table__cell) { height:56px; }
+@media (max-width:760px) { .violation-page-head { align-items:flex-start; flex-direction:column; } }
 </style>

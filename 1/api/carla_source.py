@@ -119,6 +119,9 @@ class CarlaSource:
         # 帧缓冲（线程安全）
         self._frame_lock = threading.Lock()
         self._current_frame: Optional[np.ndarray] = None
+        # 摄像头帧号 / 时间戳（2026-11-26）：benchmark 用它与同步模式的
+        # world tick 对齐；只记录 CARLA 回传的 image.frame，不推断。
+        self._current_frame_meta: Optional[Dict[str, Any]] = None
 
         # 同步模式标记
         self._synchronous: bool = False
@@ -210,19 +213,26 @@ class CarlaSource:
 
             import random
             ids: List[int] = []
-            for i in range(min(n, len(spawn_points))):
+            # 不再固定取地图前 N 个 spawn point：随机抽取可用点，避免
+            # 每次都把车辆集中在地图同一片区域；CARLA Traffic Manager
+            # 会让车辆按道路网络自主行驶，逐步形成持续流动的交通流。
+            candidate_points = list(spawn_points)
+            random.shuffle(candidate_points)
+            for i, point in enumerate(candidate_points[:min(n, len(candidate_points))]):
                 bp = random.choice(vehicle_bps)
                 if bp.has_attribute('color'):
-                    color = random.choice(bp.get_attribute('color').recommended_values)
-                    bp.set_attribute('color', color)
+                    colors = bp.get_attribute('color').recommended_values
+                    if colors:
+                        bp.set_attribute('color', random.choice(colors))
                 bp.set_attribute('role_name', 'autopilot')
-                point = spawn_points[i % len(spawn_points)]
                 actor = self._world.try_spawn_actor(bp, point)
                 if actor is None:
                     continue
                 actor.set_autopilot(True)
                 try:
-                    self._tm.set_vehicle_target_speed(actor, 30.0)
+                    # 城市道路中等速度，避免车流过慢或全体同速。
+                    target_kmh = random.uniform(24.0, 38.0)
+                    self._tm.set_vehicle_target_speed(actor, target_kmh)
                 except Exception:  # noqa: BLE001
                     pass
                 self._vehicles.append(actor)
@@ -313,8 +323,8 @@ class CarlaSource:
             cam_bp.set_attribute('image_size_x', str(width))
             cam_bp.set_attribute('image_size_y', str(height))
             cam_bp.set_attribute('fov', str(fov))
-            cam_bp.set_attribute('sensor_tick', '0.0')
-
+            # CARLA 同步步长通常为 0.05s；限制传感器输出，避免无意义地堆积高频原始帧。
+            cam_bp.set_attribute('sensor_tick', os.environ.get('CARLA_CAMERA_SENSOR_TICK', '0.05'))
             parent = attach_to
             if parent is None and self._vehicles and mount_on_vehicle:
                 parent = self._vehicles[0]
@@ -385,17 +395,68 @@ class CarlaSource:
             arr = np.frombuffer(image.raw_data, dtype=np.uint8)
             arr = arr.reshape((image.height, image.width, 4))
             bgr = arr[:, :, :3].copy()  # BGR
+            meta = {
+                'frame': int(getattr(image, 'frame', -1)),
+                'timestamp': float(getattr(image, 'timestamp', 0.0) or 0.0),
+                'width': int(image.width),
+                'height': int(image.height),
+            }
             with self._frame_lock:
                 self._current_frame = bgr
+                self._current_frame_meta = meta
         except Exception as exc:  # noqa: BLE001
             logger.debug('[CarlaSource] 帧转换失败: %s', exc)
 
     def get_frame(self) -> Optional[np.ndarray]:
         """获取最新帧（BGR np.ndarray，兼容 OpenCV）；无帧时返回 None。"""
+        frame, _meta = self.get_frame_with_meta()
+        return frame
+
+    def get_frame_with_meta(self):
+        """获取最新帧及其 CARLA 图像帧号/时间戳。
+
+        Returns:
+            (frame, meta)；meta 形如
+            {'frame': int, 'timestamp': float, 'width': int, 'height': int}。
+            无帧时返回 (None, {})。
+        """
         with self._frame_lock:
             if self._current_frame is None:
-                return None
-            return self._current_frame.copy()
+                return None, {}
+            return self._current_frame.copy(), dict(self._current_frame_meta or {})
+
+    def get_world_frame(self) -> Optional[int]:
+        """同步模式当前 world tick 的帧号；未连接返回 None。"""
+        if not self._ensure_connected():
+            return None
+        try:
+            return int(self._world.get_snapshot().frame)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug('[CarlaSource] 读取 world frame 失败: %s', exc)
+            return None
+
+    def wait_for_frame(self, frame_id: int, timeout: float = 5.0,
+                       poll_interval: float = 0.01):
+        """等待摄像头回调送出 >= frame_id 的帧（同步模式对齐用）。
+
+        超时返回 (None, 最后一帧的 meta)，调用方应把它记为对齐失败，
+        **不能**拿旧帧冒充当前 tick。
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        last_meta: Dict[str, Any] = {}
+        while True:
+            frame, meta = self.get_frame_with_meta()
+            last_meta = meta
+            if frame is not None and int(meta.get('frame', -1)) >= int(frame_id):
+                return frame, meta
+            if time.monotonic() >= deadline:
+                return None, last_meta
+            time.sleep(max(0.001, float(poll_interval)))
+
+    def get_camera_geom(self) -> Optional[Dict[str, Any]]:
+        """路侧相机几何副本；车载机位或未挂载时返回 None。"""
+        geom = getattr(self, '_camera_geom', None)
+        return dict(geom) if geom else None
 
     # ------------------------------------------------------------------ #
     # 状态查询
@@ -420,19 +481,168 @@ class CarlaSource:
             logger.error('[CarlaSource] get_actors_state 失败: %s', exc)
         return states
 
+    def get_all_actors_state(self) -> List[Dict[str, Any]]:
+        """获取世界中**全部**车辆/行人真值（benchmark 评测用）。
+
+        与 get_actors_state 的区别：后者只返回本实例 spawn 的 actor；
+        评测必须覆盖场上所有 actor，否则别的来源生成的车会被误算成 FP。
+        只读，不参与检测判定。
+        """
+        if not self._ensure_connected():
+            return []
+        states: List[Dict[str, Any]] = []
+        try:
+            actors = self._world.get_actors()
+            for actor in actors.filter('vehicle.*'):
+                item = self._actor_state(actor, 'vehicle')
+                item['blueprint'] = str(getattr(actor, 'type_id', ''))
+                states.append(item)
+            for actor in actors.filter('walker.pedestrian.*'):
+                item = self._actor_state(actor, 'walker')
+                item['blueprint'] = str(getattr(actor, 'type_id', ''))
+                states.append(item)
+        except Exception as exc:  # noqa: BLE001
+            logger.error('[CarlaSource] get_all_actors_state 失败: %s', exc)
+        return states
+
+    def get_actor_counts(self) -> Dict[str, int]:
+        """按类型统计场上 actor 数量（run 元信息用）。"""
+        states = self.get_all_actors_state()
+        return {
+            'vehicles': sum(1 for s in states if s.get('type') == 'vehicle'),
+            'walkers': sum(1 for s in states if s.get('type') == 'walker'),
+        }
+
+    def get_server_info(self) -> Dict[str, Any]:
+        """CARLA 客户端/服务端版本与地图名；未连接返回空 dict。"""
+        info: Dict[str, Any] = {}
+        try:
+            info['client_version'] = getattr(carla, '__version__', None) if carla else None
+        except Exception:  # noqa: BLE001
+            info['client_version'] = None
+        if not self._connected or self._client is None:
+            return info
+        try:
+            info['server_version'] = self._client.get_server_version()
+        except Exception as exc:  # noqa: BLE001
+            info['server_version'] = None
+            info['server_version_error'] = str(exc)
+        try:
+            info['map'] = str(self._world.get_map().name).split('/')[-1]
+        except Exception:  # noqa: BLE001
+            info['map'] = None
+        return info
+
+    def set_traffic_manager_seed(self, seed: int) -> Dict[str, Any]:
+        """固定 CARLA TrafficManager 的随机种子（若该版本支持）。
+
+        Returns:
+            {'applied': bool, 'seed': int, 'reason': str | None}
+        """
+        if not self._ensure_connected():
+            return {'applied': False, 'seed': int(seed), 'reason': 'not connected'}
+        try:
+            if self._tm is None:
+                self._tm = self._client.get_trafficmanager(self._tm_port)
+            if self._synchronous:
+                try:
+                    self._tm.set_synchronous_mode(True)
+                except Exception:  # noqa: BLE001
+                    pass
+            setter = getattr(self._tm, 'set_random_device_seed', None)
+            if setter is None:
+                return {'applied': False, 'seed': int(seed),
+                        'reason': 'TrafficManager 不支持 set_random_device_seed'}
+            setter(int(seed))
+            logger.info('[CarlaSource] TrafficManager seed 已固定: %d', int(seed))
+            return {'applied': True, 'seed': int(seed), 'reason': None}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[CarlaSource] TrafficManager seed 设置失败: %s', exc)
+            return {'applied': False, 'seed': int(seed), 'reason': str(exc)}
+
+    def apply_weather(self, weather: Dict[str, Any]) -> bool:
+        """把工坊场景里的天气字段应用到当前 world（只写已存在的数值字段）。"""
+        if not self._ensure_connected() or not isinstance(weather, dict):
+            return False
+        try:
+            current = self._world.get_weather()
+            for key, value in weather.items():
+                if not hasattr(current, key):
+                    continue
+                try:
+                    fvalue = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(getattr(current, key), bool):
+                    continue
+                setattr(current, key, fvalue)
+            self._world.set_weather(current)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error('[CarlaSource] apply_weather 失败: %s', exc)
+            return False
+
+    def spawn_vehicle_from_config(self, blueprint_id: str,
+                                  transform: Dict[str, Any],
+                                  autopilot: bool = True) -> Optional[int]:
+        """按场景配置的 blueprint + transform 生成车辆（复用现有 actor 池）。
+
+        transform 需为 {'location': {x,y,z}, 'rotation': {pitch,yaw,roll}}；
+        调用方应先经 carla_benchmark.transform_from_scene_dict 规范化。
+        """
+        if not self._ensure_connected() or carla is None:
+            return None
+        try:
+            blueprint_lib = self._world.get_blueprint_library()
+            bp = blueprint_lib.find(str(blueprint_id))
+            if bp.has_attribute('role_name'):
+                bp.set_attribute('role_name', 'autopilot' if autopilot else 'benchmark')
+            loc = transform['location']
+            rot = transform['rotation']
+            tf = carla.Transform(
+                carla.Location(x=float(loc['x']), y=float(loc['y']), z=float(loc['z'])),
+                carla.Rotation(pitch=float(rot['pitch']), yaw=float(rot['yaw']),
+                               roll=float(rot['roll'])),
+            )
+            actor = self._world.try_spawn_actor(bp, tf)
+            if actor is None:
+                return None
+            try:
+                actor.set_autopilot(bool(autopilot))
+            except Exception:  # noqa: BLE001
+                pass
+            self._vehicles.append(actor)
+            self._spawned_actors.append(actor)
+            return int(actor.id)
+        except Exception as exc:  # noqa: BLE001
+            logger.error('[CarlaSource] spawn_vehicle_from_config(%s) 失败: %s',
+                         blueprint_id, exc)
+            return None
+
     def _actor_state(self, actor: Any, atype: str) -> Dict[str, Any]:
         tf = actor.get_transform()
         loc = tf.location
         rot = tf.rotation
         vel = actor.get_velocity()
         speed = float((vel.x ** 2 + vel.y ** 2 + vel.z ** 2) ** 0.5)
-        return {
+        state = {
             'id': int(actor.id),
             'type': atype,
             'location': {'x': float(loc.x), 'y': float(loc.y), 'z': float(loc.z)},
             'rotation': {'pitch': float(rot.pitch), 'yaw': float(rot.yaw), 'roll': float(rot.roll)},
             'velocity': speed,
         }
+        # CARLA ground truth may carry the actor's 3D footprint for projection-based
+        # evaluation. This is isolated to GT records; the perception pipeline never reads it.
+        try:
+            vertices = actor.bounding_box.get_world_vertices(tf)
+            state['bbox_world_vertices'] = [
+                {'x': float(v.x), 'y': float(v.y), 'z': float(v.z)}
+                for v in vertices
+            ]
+        except Exception:
+            state['bbox_world_vertices'] = []
+        return state
 
     def get_traffic_lights(self) -> List[Dict[str, Any]]:
         """获取所有红绿灯状态：{id, location, state}。
@@ -572,6 +782,7 @@ class CarlaSource:
         self._controlled_approach = None
         with self._frame_lock:
             self._current_frame = None
+            self._current_frame_meta = None
 
     # ------------------------------------------------------------------ #
     # 辅助
@@ -589,6 +800,8 @@ class CarlaSource:
             return False
         try:
             self._world = self._client.load_world(town)
+            # 换地图后旧 TrafficManager 属于旧 world，必须重建。
+            self._tm = None
             logger.info('[CarlaSource] 已加载地图 %s', town)
             return True
         except Exception as exc:  # noqa: BLE001
@@ -789,6 +1002,33 @@ class CarlaSource:
             return self._controlled_approach
         self._controlled_approach = self.find_red_light_approach()
         return self._controlled_approach
+
+    def stop_red_light_violator(self, destroy_actor: bool = False) -> None:
+        """停止受控违规车线程；切换离开 CARLA 时可同时销毁该演示 Actor。"""
+        self._violator_stop_event.set()
+        try:
+            thread = self._violator_thread
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=2.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+        actor = self._violator_actor
+        if destroy_actor and actor is not None:
+            actor_id = getattr(actor, "id", None)
+            try:
+                if getattr(actor, "is_alive", False):
+                    actor.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            if actor_id is not None:
+                self._vehicles = [v for v in self._vehicles if getattr(v, "id", None) != actor_id]
+                self._spawned_actors = [a for a in self._spawned_actors if getattr(a, "id", None) != actor_id]
+            self._violator_actor = None
+
+        with self._violator_lock:
+            self._violator_session["active"] = False
+            self._violator_session["stopped_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
     def get_violator_state(self) -> Dict[str, Any]:
         """违规车会话的可观测状态（供 /carla/actors 与报告取证）。"""
@@ -1021,10 +1261,10 @@ class CarlaSource:
             self._vehicles.append(actor)
             self._spawned_actors.append(actor)
 
-            # 下游路点（纯追踪用）
+            # 下游路点：必须延伸到停止线之后足够远，保证车辆真正越线而非停在最后一个 waypoint。
             path = []
             wp = approach['waypoint']
-            for dist in (4.0, 8.0, 12.0, 16.0):
+            for dist in (4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0, 36.0):
                 try:
                     nxt = wp.next(dist)
                     if nxt:
@@ -1032,12 +1272,12 @@ class CarlaSource:
                 except Exception:  # noqa: BLE001
                     continue
             if not path:
-                # 退化：沿停止线方向直行
+                # 退化：沿停止线方向直行，路线同样延伸到停止线下游。
                 sp = approach['stop_point']
                 yaw_rad = math.radians(yaw)
                 path = [carla.Location(x=sp[0] + math.cos(yaw_rad) * d,
                                        y=sp[1] + math.sin(yaw_rad) * d, z=sp[2])
-                        for d in (4.0, 8.0, 12.0)]
+                        for d in (4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0)]
 
             with self._violator_lock:
                 self._violator_actor = actor

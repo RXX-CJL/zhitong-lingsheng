@@ -476,6 +476,18 @@ class AnnotationRenderer:
             if cls in TRAFFIC_LIGHT_CLASS_NAMES:
                 continue
 
+            # ★★2026-11-19：行人独立绘制 —— 绿=正常 / 红=闯红灯，**永不显示 ID**。
+            #   改之前：行人不在 tracked_vehicles 里 -> tid=None -> 落到下面
+            #   "尚未追踪"的灰框分支。画面上一堆灰框，既不是"正常"也不是"违规"，
+            #   而且人多时再给一人一个 ID 会糊成一片（用户口径：不合适）。
+            #   违规标记由 realtime_detector 写在 det['is_violation'] 上。
+            if cls in ('person', 'pedestrian'):
+                cv2.rectangle(
+                    frame, (x1, y1), (x2, y2),
+                    COLOR_VIOLATION if det.get('is_violation') else COLOR_NORMAL,
+                    self.thin_thickness)
+                continue
+
             key = (x1, y1, x2, y2)
             tid, veh = _match_track_for_detection(
                 det, _by_id, bbox_to_track, _boxed, _used_ids)

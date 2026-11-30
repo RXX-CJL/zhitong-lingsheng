@@ -1,0 +1,5 @@
+# cmd.exe requires CRLF in .bat/.cmd files. With LF-only line endings the
+# parser splices lines together and prints errors like "'s' is not recognized".
+# 2026-11-28: start-all.bat was LF-only and failed exactly this way.
+*.bat text eol=crlf
+*.cmd text eol=crlf

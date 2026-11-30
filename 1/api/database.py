@@ -47,6 +47,25 @@ engine = create_engine(
     echo=False  # 设置为True可以看到SQL语句
 )
 
+# ★2026-11-28：SQLite 并发写加固（P1）。
+# 现网曾出现 `InterfaceError: bad parameter or other API misuse`（多条事件线程
+# 同时落库）。WAL + busy_timeout 只能降低冲突概率，不能代替"单写线程"；
+# 证据链落库已改为单 worker，这里再补一层持久化参数。
+from sqlalchemy import event as _sa_event
+
+
+@_sa_event.listens_for(engine, "connect")
+def _sqlite_on_connect(dbapi_connection, _connection_record):
+    try:
+        cur = dbapi_connection.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA synchronous=NORMAL")
+        cur.close()
+    except Exception:
+        pass
+
+
 # 创建会话工厂
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

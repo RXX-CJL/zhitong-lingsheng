@@ -368,22 +368,8 @@ class TrafficEventEngine:
         """
         track_id = vehicle_info.get('track_id', -1)
         now = self._now()
-        # ★2026-10-06 诊断日志（DSH 临时加入，用于坐实事件洪泛的根因）：
-        # 打印每次触发事件时的 track_id / 类型 / 冷却键当前值。
-        # 若同一辆车在一圈内打印出多个不同的 track_id -> 是追踪关联问题；
-        # 若 track_id 始终相同却仍多次触发   -> 是冷却键/状态机问题。
-        # 定位完即可删除（搜 DIAG-TRACK 可找到全部插入点）。
-        try:
-            _key = (track_id, event_type)
-            _cd = self._cooldowns.get(_key)
-            logger.info("[DIAG-TRACK] 触发事件 类型=%s track_id=%s 时间=%.2f "
-                        "冷却键=%s 已有冷却=%s"
-                        % (event_type, track_id, now, _key,
-                           ("%.2f" % _cd) if _cd else "无"))
-        except Exception:
-            pass
         event = TrafficEvent(
-            event_id=f"evt_{int(now*1000)}_{track_id}_{uuid.uuid4().hex[:6]}",
+            event_id=f"evt_{int(now*1000)}_{track_id}_{uuid.uuid4().hex[:12]}",
             event_type=event_type,
             track_id=track_id,
             state=EventState.TRIGGERED,
@@ -794,7 +780,9 @@ class TrafficEventEngine:
 
         避免事件长期停留在 DETECTING/TRIGGERED/RECORDING 状态。
         """
-        now = time.time()
+        # 与事件触发使用同一时钟：回放视频时 trigger_time 是视频时间，
+        # 不能拿墙钟 time.time() 清理，否则视频事件会被立即当成过期事件。
+        now = self._now()
         with self._lock:
             to_remove = []
             for eid, event in self._events.items():

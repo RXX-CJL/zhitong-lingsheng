@@ -85,19 +85,101 @@ _ALLOWED_KEYS = ("crosswalk_zones", "lane_lines", "stop_line_y",
 
 
 def video_key(source: str) -> str:
-    """把视频路径/流 URL 归一化成稳定的存储键"""
+    """把视频路径/流 URL 归一化成稳定的存储键
+
+    ★2026-11-07 由 DSH 修：**同一个视频，换个路径写法就换了 key**。
+
+    实测证据（同一个 dual_cam_demo_h264.mp4，四种写法 → 四个 key）：
+      E:/output/_dual_cam_demo/dual_cam_demo_h264.mp4   -> ..._681a24273f1d
+      E:\\output\\_dual_cam_demo\\dual_cam_demo_h264.mp4   -> ..._9dcbbc918c96  ← 已标定的是这个
+      dual_cam_demo_h264.mp4                            -> ..._a3ab35f22b24
+      E:/output/1/_dual_cam_demo/dual_cam_demo_h264.mp4 -> ..._e2461408e018
+
+    后果：用户在管理端标定完，只要换个入口/换个斜杠方向打开同一个视频，
+    就**认不出这是同一个源**，标定全部白做，得重标一遍。
+    这正是用户明确提出的担心：「下次测试同一个视频会不会需要重新标定」。
+
+    原实现：h = sha1(原始路径字符串)。路径里任何一个字符变化都换 key。
+
+    新实现（两级）：
+      ① **流/URL**（http/https/rtsp/rtmp）—— 保留原样 sha1，
+         因为同一路流用不同 URL 确实是不同的源，不能合并。
+      ② **本地文件** —— 先 os.path.normcase + os.path.normpath + os.path.abspath
+         归一化（消掉斜杠方向、大小写、.. 与相对路径），再 sha1。
+         这样同一个文件无论怎么拼路径，都得到同一个 key。
+         文件不存在时退回对归一化后的字符串取 sha1（保持确定性）。
+
+    向后兼容：老 key 仍能被 _path_for 找到（文件名主干前缀相同），
+    并且新增 `_find_legacy_path` 在按新 key 找不到时回退扫描同主干的老文件，
+    避免升级后已有标定失效。
+    """
     if not source:
         return "default"
     s = str(source).strip()
+    low = s.lower()
+    is_stream = low.startswith(("http://", "https://", "rtsp://", "rtmp://", "ws://", "wss://"))
+
     base = os.path.basename(s.split("?")[0]) or s
     base = re.sub(r"[^\w\u4e00-\u9fa5\.\-]", "_", base)
-    h = hashlib.sha1(s.encode("utf-8", "ignore")).hexdigest()[:12]
     stem = os.path.splitext(base)[0][:40] or "src"
+
+    if is_stream:
+        h = hashlib.sha1(s.encode("utf-8", "ignore")).hexdigest()[:12]
+        return f"{stem}_{h}"
+
+    # 本地文件：先归一化路径，再取哈希
+    try:
+        norm = os.path.normcase(os.path.normpath(os.path.abspath(s)))
+    except Exception:
+        norm = os.path.normcase(os.path.normpath(s))
+    h = hashlib.sha1(norm.encode("utf-8", "ignore")).hexdigest()[:12]
     return f"{stem}_{h}"
 
 
+def _find_legacy_path(source: str):
+    """按新 key 找不到标定文件时，回退找「同一文件名主干」的老 key 文件。
+
+    为什么需要：改 video_key 后，旧标定文件名（用老哈希算的）与新 key 对不上，
+    会让已有标定**看起来消失**。这里按 `_stem_prefix(source)` 前缀扫描 SCENE_DIR，
+    只接受**唯一匹配**；多个候选时返回 None（不猜），交由调用方当作「无标定」。
+    """
+    try:
+        prefix = _stem_prefix(source)
+        if not prefix:
+            return None
+        hits = [f for f in os.listdir(SCENE_DIR)
+                if f.startswith(prefix) and f.endswith(".json")]
+        if len(hits) == 1:
+            return os.path.join(SCENE_DIR, hits[0])
+    except Exception:
+        pass
+    return None
+
+
 def _path_for(source: str) -> str:
+    # ★2026-11-07 由 WorkBuddy 新增：**空源标识直接报错**。
+    #   原来 source=None 会走 video_key(None) 生成一个**看似合法**的路径，
+    #   于是 load_scene(None) 返回 {}（"该源无标注"），
+    #   调用方会**用空 dict 覆盖掉正在生效的标定** —— CARLA 源就踩过这个坑
+    #   （热重载每 0.5s 用 _source_path=None 查一次，把刚挂载的标定清空）。
+    if source is None or not str(source).strip():
+        raise ValueError("source 不能为空（无法定位场景标注文件）")
     return os.path.join(SCENE_DIR, f"{video_key(source)}.json")
+
+
+def _resolve_scene_path(source: str) -> str:
+    """定位标定文件：优先新 key，找不到时回退同主干的老 key 文件（只读场景用）。
+
+    为什么要回退：2026-11-07 改了 video_key（路径归一化），
+    老标定文件名是用老哈希算的，与新 key 对不上。若直接按新 key 读，
+    已有标定会**看起来消失**（用户得重标）。这里在新 key 不存在时，
+    按文件名主干前缀扫描，唯一命中就用它。
+    """
+    p = _path_for(source)
+    if os.path.exists(p):
+        return p
+    legacy = _find_legacy_path(source)
+    return legacy or p
 
 
 def _stem_prefix(source: str) -> str:
@@ -123,7 +205,11 @@ def load_scene(source: str) -> Dict:
       `E:\output\_scripts\_copy_scene_config.py <旧源> <新源>`（它在两个键之间复制 JSON，
       不删不改原文件）。这样"共用"是**看得见的一步**，而不是一条隐式规则。
     """
-    p = _path_for(source)
+    try:
+        p = _resolve_scene_path(source)
+    except ValueError:
+        # 空源标识：没有对应的标注文件（不是异常，是"没有"）
+        return {}
     if not os.path.exists(p):
         return {}
     try:

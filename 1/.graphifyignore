@@ -1,0 +1,17 @@
+# 智瞳工程地图：排除生成代码、第三方源码副本和大型运行产物
+wechat-miniprogram/typings/types/wx/**
+zhitong/training/downloads/**
+tools/graphify-upstream/**
+engineering-map.yaml
+graphify-out/**
+AGENTS.md
+docs/AI_ENGINEERING_INDEX.md
+docs/AI_ENGINEERING_GUIDE.md
+**/node_modules/**
+.venv/**
+**/.pytest_cache/**
+pytest-of-*/**
+**/pytest-of-*/**
+torchinductor_ROG/**
+runs/**
+uploads/**

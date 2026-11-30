@@ -11,6 +11,9 @@ from routers import violations, wechat, system, statistics, devices, appeals, au
 from routers import cloud_collab, rtsp_stream, realtime
 from routers import scene  # 场景标注（2026-10-03 由 DSH 新增）
 from routers import wx_miniapp  # 微信小程序（2026-10-03 由 DSH 新增）
+from routers import twin  # 零硬件俯视孪生（2026-11-08 由 DSH 新增）
+from routers import sind_twin  # SinD 真实路口孪生（2026-11-21 新增）
+from routers import mobile_demo  # 手机扫码演示（2026-11-17 新增）
 from database import init_db
 
 # 配置日志系统
@@ -140,6 +143,9 @@ app.include_router(rtsp_stream.router)
 app.include_router(realtime.router)
 app.include_router(scene.router)   # 场景标注（2026-10-03 由 DSH 新增）
 app.include_router(wx_miniapp.router)  # 微信小程序（2026-10-03 由 DSH 新增）
+app.include_router(twin.router)  # 零硬件俯视孪生（2026-11-08 由 DSH 新增）
+app.include_router(sind_twin.router)  # SinD 真实路口孪生（2026-11-21 新增）
+app.include_router(mobile_demo.router)  # 手机扫码演示（2026-11-17 新增）
 
 # 静态文件服务（2026-10-03 由 DSH 修复：改为路径无关）
 # 原实现用相对路径 "uploads"，依赖启动时的 cwd；而证据图由

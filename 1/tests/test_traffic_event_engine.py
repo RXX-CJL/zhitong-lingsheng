@@ -19,6 +19,8 @@ import os
 import sys
 import time
 import unittest
+import uuid
+from unittest.mock import patch
 from dataclasses import fields
 
 # 让测试能导入 api 模块
@@ -283,6 +285,31 @@ class TestTrafficEventEngine(unittest.TestCase):
         self.assertEqual(last['old_state'], 'recording')
         self.assertEqual(last['new_state'], 'pending_ai')
         print(f"[test_state_history_recorded] 状态历史 {len(event.state_history)} 条")
+
+    def test_event_ids_do_not_collide_on_short_uuid_prefix(self):
+        """事件 ID 使用足够长的 UUID 后缀，避免短前缀碰撞。"""
+        self.engine.set_clock(lambda: 1234.567)
+        fixed_uuids = [
+            uuid.UUID('abcdef00-0000-4000-8000-000000000001'),
+            uuid.UUID('abcdef11-0000-4000-8000-000000000002'),
+        ]
+        with patch('traffic_event_engine.uuid.uuid4', side_effect=fixed_uuids):
+            with patch.object(self.engine, '_persist_event', return_value=True):
+                first = self.engine._trigger_event(
+                    MockViolationEvent(), self.tracked_vehicles[1], self.scene_context, 'red_light')
+                second = self.engine._trigger_event(
+                    MockViolationEvent(), self.tracked_vehicles[1], self.scene_context, 'red_light')
+        self.assertNotEqual(first.event_id, second.event_id)
+
+    def test_cleanup_uses_injected_video_clock(self):
+        """清理事件必须使用视频时钟，不能用墙钟误删回放事件。"""
+        event = TrafficEvent(event_id='video-clock', event_type='red_light', track_id=1,
+                             state=EventState.TRIGGERED, trigger_time=100.0)
+        self.engine._events[event.event_id] = event
+        self.engine.set_clock(lambda: 120.0)
+        self.assertEqual(self.engine.cleanup_old_events(max_age_sec=30), 0)
+        self.engine.set_clock(lambda: 131.0)
+        self.assertEqual(self.engine.cleanup_old_events(max_age_sec=30), 1)
 
     def test_cleanup_old_events(self):
         """清理超时事件"""

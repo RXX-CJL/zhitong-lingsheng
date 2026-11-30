@@ -1,6 +1,9 @@
 @echo off
 chcp 65001 >nul
 setlocal enabledelayedexpansion
+set "QUIET=0"
+if /i "%~2"=="--quiet" set "QUIET=1"
+
 cd /d "%~dp0"
 
 rem ============================================================================
@@ -77,19 +80,40 @@ if errorlevel 1 (
   exit /b 1
 )
 
+rem  2026-11-19: the old line was "taskkill ... >nul 2>&1" and threw the exit
+rem  code away, so an elevated backend kept running and the script only said
+rem  "port still busy". Now the failure is reported and retried once with
+rem  administrator rights - one UAC prompt.
+rem  Keep this block free of brackets in comments: a ")" inside a rem line
+rem  closes the if-block early and cmd reports "was unexpected at this time".
 echo   stopping PID=%PID% ...
-taskkill /PID %PID% /F >nul 2>&1
+taskkill /PID %PID% /F /T >nul 2>&1
+if errorlevel 1 (
+  echo   [WARN] taskkill failed - the backend is probably running elevated.
+  echo          retrying with administrator rights, accept the UAC prompt ...
+  powershell -NoProfile -Command "Start-Process taskkill -ArgumentList '/PID %PID% /F /T' -Verb RunAs -Wait" >nul 2>&1
+)
+rem  2026-11-19: also close the old console window that hosted the backend.
+rem  start-all.bat launches backend as: start "ZhiTong Backend API" cmd /k ...
+rem  Killing only python.exe leaves that cmd window on screen, which looks
+rem  exactly like "the old backend was never closed".
+powershell -NoProfile -Command "$p = Get-CimInstance Win32_Process -Filter 'ProcessId=%PID%' -ErrorAction SilentlyContinue; if ($p) { $par = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId) -ErrorAction SilentlyContinue; if ($par -and $par.Name -eq 'cmd.exe' -and $par.CommandLine -match 'ZhiTong Backend API') { Stop-Process -Id $par.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host '  closed old console window (cmd PID ' $par.ProcessId ')' } }" 2>nul
 set /a _n=0
 :waitloop
 set /a _n+=1
 netstat -ano | findstr /r /c:"TCP.*:8001 .*LISTENING" >nul 2>&1
 if errorlevel 1 goto :released
-if !_n! geq 20 (
-  echo   [WARN] port still busy after 10s - please check manually.
+if %_n% geq 20 (
+  echo   [WARN] port still busy after 20s.
+  echo          run this script as administrator, or end the python.exe holding
+  echo          port 8001 by hand:  tasklist /fi "PID eq %PID%"
   pause
   exit /b 1
 )
-timeout /t 1 /nobreak >nul
+rem  ping instead of "timeout /t": timeout refuses to run when stdin is
+rem  redirected (it prints "Input redirection is not supported"), and it loses
+rem  to Git's timeout.exe when Git's usr\bin is on PATH.
+ping -n 2 127.0.0.1 >nul
 goto :waitloop
 :released
 echo   port 8001 released.
@@ -100,7 +124,7 @@ rem ---- Backend tuning: MUST stay identical to start-all.bat ------------------
 rem  Otherwise "restart" would silently revert the settings that start-all set,
 rem  and the two launchers would produce different behaviour (very confusing).
 rem  See start-all.bat for the full rationale and the measurements behind it.
-set "TUNE_IMGSZ=960"
+set "TUNE_IMGSZ=1280"
 set "TUNE_FRAME_RATE=12"
 set "TUNE_MODEL_SEQUENCE=vehicle,traffic_light,helmet,lane"
 set "TUNE_BOX_PREDICTION=1"
@@ -129,7 +153,7 @@ echo   launching backend (cwd = project root, PYTHONPATH includes api and root) 
 echo   tuning: imgsz=%TUNE_IMGSZ% frame_rate=%TUNE_FRAME_RATE% prediction=%TUNE_BOX_PREDICTION%
 start "ZhiTong Backend API" cmd /k cd /d %~dp0 ^&^& set "PYTHONPATH=%~dp0api;%~dp0" ^&^& set "YOLO_IMGSZ=%TUNE_IMGSZ%" ^&^& set "FRAME_RATE=%TUNE_FRAME_RATE%" ^&^& set "YOLO_MODEL_SEQUENCE=%TUNE_MODEL_SEQUENCE%" ^&^& set "BOX_PREDICTION=%TUNE_BOX_PREDICTION%" ^&^& set "PADDLE_PDX_CACHE_HOME=%PADDLE_PDX_CACHE_HOME%" ^&^& set "PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=%PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT%" ^&^& set "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=%PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK%" ^&^& "%PYEXE%" -m uvicorn app:app --host %BIND% --port 8001
 echo   waiting 10s, then self-check ...
-timeout /t 10 /nobreak >nul
+ping -n 11 127.0.0.1 >nul
 
 echo.
 echo   ---- self check ----
@@ -139,4 +163,4 @@ powershell -NoProfile -Command "try { $s = Invoke-RestMethod -Uri 'http://127.0.
 echo.
 echo   Done. Refresh http://localhost:5173
 echo.
-pause
+if "%QUIET%"=="0" pause

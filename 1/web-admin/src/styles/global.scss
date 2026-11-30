@@ -11,10 +11,12 @@ html, body {
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  background: #f0f2f5;
-  color: #333;
-  line-height: 1.6;
+  margin: 0;
+  font-family: var(--zt-font-ui);
+  background: var(--zt-bg);
+  color: var(--zt-text);
+  line-height: var(--zt-lh-base);
+  -webkit-font-smoothing: antialiased;
 }
 
 .app-main {
@@ -36,19 +38,19 @@ body {
   border-bottom: none !important;
 }
 
-// 页面标题
+// 页面标题（令牌化，与 design-tokens.css 统一）
 .page-title {
   font-size: 20px;
   font-weight: 600;
   margin-bottom: 20px;
-  color: #333;
+  color: var(--zt-text);
 }
 
-// 卡片标题
+// 卡片标题（令牌化）
 .card-title {
   font-size: 16px;
   font-weight: 600;
-  color: #333;
+  color: var(--zt-text);
 }
 
 // 表格操作按钮
@@ -82,12 +84,12 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #dcdfe6;
+  background: var(--zt-border-strong);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #f5f7fa;
+  background: var(--zt-bg);
 }
 
 // 动画
@@ -99,4 +101,76 @@ body {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+/* 智瞳灵声 UI 精修：统一 Element Plus 的表面、边界与交互反馈 */
+.el-card {
+  --el-card-border-color: var(--zt-border);
+  border-radius: var(--zt-radius-lg);
+  box-shadow: var(--zt-shadow-xs);
+  transition: border-color var(--zt-dur) var(--zt-ease),
+              box-shadow var(--zt-dur) var(--zt-ease);
+}
+
+.el-card:hover {
+  border-color: #d4deeb;
+}
+
+.el-card__header {
+  padding: 15px 18px;
+  border-bottom-color: var(--zt-border);
+}
+
+.el-card__body {
+  padding: 18px;
+}
+
+.el-button {
+  font-weight: 600;
+  transition: transform var(--zt-dur-fast) var(--zt-ease),
+              box-shadow var(--zt-dur) var(--zt-ease),
+              background-color var(--zt-dur) var(--zt-ease);
+}
+
+.el-button--primary:not(.is-link):hover {
+  box-shadow: 0 5px 14px rgba(29, 78, 216, 0.16);
+}
+
+.el-input__wrapper,
+.el-select__wrapper {
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--zt-border) inset;
+  transition: box-shadow var(--zt-dur) var(--zt-ease);
+}
+
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--zt-primary) inset, var(--zt-glow-primary);
+}
+
+.el-table {
+  --el-table-header-bg-color: #f7f9fc;
+  --el-table-border-color: #edf0f4;
+  --el-table-row-hover-bg-color: #f5f8fd;
+  border-radius: 8px;
+}
+
+.el-table th.el-table__cell {
+  color: #66758a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.el-table td.el-table__cell {
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+
+.el-tag {
+  border-radius: 999px;
+  font-weight: 550;
+}
+
+.el-empty__description p {
+  color: var(--zt-text-muted);
 }

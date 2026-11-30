@@ -1,8 +1,15 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { useAuthStore } from '../stores/auth'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    {
+      path: '/login',
+      name: 'Login',
+      component: () => import('../views/LoginView.vue'),
+      meta: { public: true, layout: 'none' }
+    },
     {
       path: '/',
       name: 'Dashboard',
@@ -56,9 +63,21 @@ const router = createRouter({
       component: () => import('../views/AITrace.vue')
     },
     {
+      // 兼容旧书签：旧版浏览器摄像头监测页不再作为主入口，统一进入固定摄像头监测中心。
       path: '/realtime',
-      name: 'RealTimeMonitor',
-      component: () => import('../views/RealTimeMonitor.vue')
+      redirect: '/live'
+    },
+    {
+      // 零硬件俯视数字孪生（2026-11-08 由 DSH 新增）
+      path: '/twin',
+      name: 'Twin2D',
+      component: () => import('../views/Twin2D.vue')
+    },
+    {
+      // 真实路口孪生 · SinD 轨迹真值（2026-11-21 新增）
+      path: '/sind-twin',
+      name: 'SindTwin',
+      component: () => import('../views/SindTwin.vue')
     },
     {
       path: '/collab-stats',
@@ -83,12 +102,14 @@ const router = createRouter({
     {
       path: '/settings',
       name: 'Settings',
-      component: () => import('../views/Settings.vue')
+      component: () => import('../views/Settings.vue'),
+      meta: { adminOnly: true }
     },
     {
       path: '/system-log',
       name: 'SystemLog',
-      component: () => import('../views/SystemLog.vue')
+      component: () => import('../views/SystemLog.vue'),
+      meta: { adminOnly: true }
     },
     {
       path: '/about',
@@ -96,6 +117,29 @@ const router = createRouter({
       component: () => import('../views/About.vue')
     }
   ]
+})
+
+// 全局守卫：未登录 → /login；admin 专属页 → 普通账号回首页
+router.beforeEach((to) => {
+  const auth = useAuthStore()
+
+  // 公开页（登录页本身）放行；已登录访问登录页 → 踢回首页
+  if (to.meta.public) {
+    if (auth.isLoggedIn) return { name: 'Dashboard' }
+    return true
+  }
+
+  // 未登录一律跳登录页，记下目标以便登录后回跳
+  if (!auth.isLoggedIn) {
+    return { name: 'Login', query: { redirect: to.fullPath } }
+  }
+
+  // admin 专属页：普通账号（role=operator）拦回首页
+  if (to.meta.adminOnly && !auth.isAdmin) {
+    return { name: 'Dashboard' }
+  }
+
+  return true
 })
 
 export default router

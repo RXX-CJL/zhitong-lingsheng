@@ -35,13 +35,11 @@ coverage/
 *.onnx
 *.ckpt
 
-# 4) 根目录下的测试/调试目录（累计约 4 GB 截图与视频）
-#    规则：忽略所有「_ 开头的目录」，仅放行两个长期资产目录。
+# 4) 根目录下的工作区目录与工作区管理文件（不进公开仓库）
+#    2026-11-18：仓库定位为「智瞳灵声」项目本体，工作区资产全部保留在本地
 _*/
-!_tools/
-!_notes/
-!_reports/
-!_scripts/
+/CLAUDE.md
+/WORKSPACE.md
 
 # 5) 根目录散落的媒体产物（用 / 锚定在仓库根，避免误伤子目录内的资源）
 /_*.png
@@ -114,4 +112,40 @@ config_runtime.json
 *config_runtime*.bak*
 *.secret
 *.pem
+
+# ============================================================
+# 13) 2026-11-30 追加：再次提交前的清理
+#     只忽略本机产物与工作区垃圾，不删除任何本机文件。
+# ============================================================
+
+# 工具与工作区配置
+.claude/
+.trae/
+.dsh-scope.json
+
+# 运行时、测试与仿真产物
+1/output/
+1/reports/
+1/work/
+1/.tmp-build/
+1/web-admin/.tmp-esbuild/
+pytest-of-ROG/
+*.db-shm
+*.db-wal
+
+# 训练数据与第三方工具源码
+1/zhitong/data/labels_fixed/
+1/zhitong/data/splits_v2/
+1/tools/graphify-upstream/
+
+# 临时文件与锁
+*.lnk
+1/where
+1/*.lock
+
+# 根目录临时文件与交接目录
+/_FUNC-MAP.md
+/_tmp_*
+/handoff/
+/闯红灯/
 

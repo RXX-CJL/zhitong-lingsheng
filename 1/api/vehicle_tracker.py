@@ -17,11 +17,15 @@ DIRECTION_THRESHOLD = 10
 
 
 class CentroidTracker:
-    def __init__(self, max_history: int = MAX_HISTORY):
+    def __init__(self, max_history: int = MAX_HISTORY, classes: set = None):
         self.vehicles = OrderedDict()
         self.next_id = 1
         self.frame_count = 0
         self.max_history = max_history
+        # 2026-11-19：可配置跟踪类别。不传时保持旧行为（只看车辆）。
+        # 行人走**独立的 tracker 实例**，不能混进 VEHICLE_CLASSES ——
+        # 否则行人会被算进车辆列表、测速和流量统计。
+        self.classes = set(classes) if classes else set(VEHICLE_CLASSES)
 
     def _get_bbox_center(self, bbox: List[int]) -> tuple:
         x1, y1, x2, y2 = bbox
@@ -50,7 +54,7 @@ class CentroidTracker:
 
         vehicle_detections = [
             d for d in detections
-            if d.get('class_name') in VEHICLE_CLASSES and d.get('confidence', 0.0) >= 0.3
+            if d.get('class_name') in self.classes and d.get('confidence', 0.0) >= 0.3
         ]
 
         new_vehicles = {}
@@ -370,13 +374,23 @@ class _TrackShim:
 
 
 class ByteTrackWrapper:
-    def __init__(self, frame_rate: int = 30, max_history: int = MAX_HISTORY):
+    def __init__(self, frame_rate: int = 30, max_history: int = MAX_HISTORY,
+                 classes: set = None, new_track_thresh: float = 0.6,
+                 track_high_thresh: float = 0.5):
         self.byte_tracker = None
         self.tracked_vehicles = {}
         self.trajectories = {}
         self.frame_rate = frame_rate
         self.max_history = max_history
         self.lane_config = None
+        self.classes = set(classes) if classes else set(VEHICLE_CLASSES)
+
+        self.new_track_thresh = float(new_track_thresh)
+        if not 0.0 <= self.new_track_thresh <= 1.0:
+            raise ValueError("new_track_thresh 必须在 [0,1] 范围内")
+        self.track_high_thresh = float(track_high_thresh)
+        if not 0.0 <= self.track_high_thresh <= 1.0:
+            raise ValueError("track_high_thresh 必须在 [0,1] 范围内")
 
         # 2026-10-03 由 DSH 修复：原实现
         #   `from yolox.tracker.byte_tracker import BYTETracker`
@@ -390,9 +404,9 @@ class ByteTrackWrapper:
             from ultralytics.trackers.byte_tracker import BYTETracker
 
             args = SimpleNamespace(
-                track_high_thresh=0.5,
+                track_high_thresh=self.track_high_thresh,
                 track_low_thresh=0.1,
-                new_track_thresh=0.6,
+                new_track_thresh=self.new_track_thresh,
                 track_buffer=30,
                 match_thresh=0.8,
                 fuse_score=True,
@@ -417,7 +431,7 @@ class ByteTrackWrapper:
 
         vehicle_detections = [
             d for d in detections
-            if d.get('class_name') in VEHICLE_CLASSES and d.get('confidence', 0.0) >= 0.3
+            if d.get('class_name') in self.classes and d.get('confidence', 0.0) >= 0.3
         ]
 
         # 2026-10-03 由 DSH 改造：ultralytics 的 BYTETracker 接收 Results 式对象，
@@ -467,6 +481,7 @@ class ByteTrackWrapper:
             direction = self._calculate_direction(track_id)
             speed = self._calculate_speed(track_id)
             is_wrong_way = self._detect_wrong_way(track_id, direction, frame_width)
+            vx, vy = self._velocity(track_id)
 
             vehicle = {
                 'id': track_id,
@@ -478,9 +493,13 @@ class ByteTrackWrapper:
                 'history': self.trajectories[track_id],
                 'direction': direction,
                 'speed': speed,
+                # 2026-11-28：显示层外推用（px / 媒体秒，不是墙钟秒）
+                'vx_px_s': vx,
+                'vy_px_s': vy,
                 'is_wrong_way': is_wrong_way,
                 'first_seen': self.trajectories[track_id][0]['timestamp'],
                 'last_seen': self._last_ts,   # 视频时间（2026-10-04 修复：原为 time.time()）
+                'last_seen_wall': time.time(),  # 仅用于显示年龄，不参与业务
                 'frame_count': len(self.trajectories[track_id])
             }
 
@@ -528,6 +547,18 @@ class ByteTrackWrapper:
             total_time += time_diff
 
         return total_dist / total_time if total_time > 0 else 0.0
+
+    def _velocity(self, track_id: int):
+        """最近两个轨迹点的速度（px / 媒体秒），供显示层外推。"""
+        trajectory = self.trajectories.get(track_id, [])
+        if len(trajectory) < 2:
+            return 0.0, 0.0
+        a, b = trajectory[-2], trajectory[-1]
+        dt = float(b['timestamp']) - float(a['timestamp'])
+        if dt <= 1e-3:
+            return 0.0, 0.0
+        return ((b['center'][0] - a['center'][0]) / dt,
+                (b['center'][1] - a['center'][1]) / dt)
 
     def _detect_wrong_way(self, track_id: int, direction: str, frame_width: int) -> bool:
         if direction == 'unknown':
@@ -587,24 +618,37 @@ class ByteTrackWrapper:
         }
 
     def reset(self):
+        # ★2026-11-28：必须连 ultralytics 的内部状态一起清，否则循环回绕后
+        # 旧 tracked/lost/Kalman 还在，会把上一圈的车接到新一圈。
+        try:
+            if self.byte_tracker is not None:
+                self.byte_tracker.reset()
+        except Exception:
+            pass
         self.tracked_vehicles.clear()
         self.trajectories.clear()
 
 
 class VehicleTracker:
-    def __init__(self, use_bytetrack: bool = False):
+    def __init__(self, use_bytetrack: bool = False, classes: set = None,
+                 new_track_thresh: float = 0.6,
+                 track_high_thresh: float = 0.5):
         self.use_bytetrack = use_bytetrack
+        self.classes = set(classes) if classes else set(VEHICLE_CLASSES)
 
         if use_bytetrack:
-            self.byte_tracker = ByteTrackWrapper()
+            self.byte_tracker = ByteTrackWrapper(
+                classes=self.classes, new_track_thresh=new_track_thresh,
+                track_high_thresh=track_high_thresh
+            )
             if self.byte_tracker.available:
                 self.tracker = self.byte_tracker
                 print("使用 ByteTrack 跟踪器")
             else:
-                self.tracker = CentroidTracker()
+                self.tracker = CentroidTracker(classes=self.classes)
                 print("ByteTrack 不可用，降级为质心追踪")
         else:
-            self.tracker = CentroidTracker()
+            self.tracker = CentroidTracker(classes=self.classes)
             print("使用质心追踪器")
 
     def update(self, detections: List[Dict], frame_width: int = 1280,
@@ -616,7 +660,10 @@ class VehicleTracker:
         """
         self._last_ts = float(frame_ts) if frame_ts is not None else time.time()
 
-        return self.tracker.update(detections, frame_width, frame_height)
+        # 2026-11-19：原来这里丢掉了 frame_ts（只调了 self._last_ts），
+        # 内部 tracker 拿不到视频时间 -> 轨迹点退回墙钟 -> 测速被低估数倍。
+        # 与文件里 2026-10-04 那次修复是同一个 bug，只是漏在了这一层。
+        return self.tracker.update(detections, frame_width, frame_height, frame_ts)
 
     def get_vehicle_by_id(self, vehicle_id: int) -> Optional[Dict]:
         return self.tracker.get_vehicle_by_id(vehicle_id)
