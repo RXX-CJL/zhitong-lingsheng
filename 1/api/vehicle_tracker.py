@@ -6,7 +6,7 @@
 """
 
 import time
-import numpy as np                     # 2026-10-03 由 DSH 补充（ByteTrack 适配器需要）
+import numpy as np                     # 补充（ByteTrack 适配器需要）
 from typing import Dict, List, Optional, Any
 from collections import OrderedDict
 
@@ -38,7 +38,7 @@ class CentroidTracker:
                frame_height: int = 720, frame_ts: float = None) -> Dict[int, Dict]:
         """跟新一帧
 
-        frame_ts（2026-10-04 由 DSH 新增，修一个影响测速正确性的 bug）：
+        frame_ts：
           轨迹点原先一律用 `time.time()`（**墙钟**）打时间戳，而测速完全依赖
           轨迹点的时间差。于是：
             · 检测比视频慢（我们的常态：2~3fps vs 视频 20fps）
@@ -198,7 +198,7 @@ class CentroidTracker:
         if not history:
             return 'unknown'
 
-        # ★2026-10-06 由 DSH 新增：**静止/微动不算逆行**。
+        # **静止/微动不算逆行**。
         # 实测（演示视频，1920x1080）：停在停止线前等红灯的奥迪，像素只有 1~2px
         # 抖动，其中偶尔一次 dx<0 -> 被判 'opposite' -> **每循环 1 次逆行误报**
         # （落库 id 2457/2459/2461…）。
@@ -310,7 +310,7 @@ class _Arr(np.ndarray):
 
 
 class _DetShim:
-    """ultralytics BYTETracker 所需的 Results 式检测容器（2026-10-03 由 DSH 新增）
+    """ultralytics BYTETracker 所需的 Results 式检测容器
 
     ultralytics 8.4 的 `BYTETracker.update()` 期望带 `.conf` / `.xywhr` / `.cls`
     且**支持布尔索引**的对象（原本由 model.track() 内部构造）。本项目走自研检测
@@ -349,7 +349,7 @@ class _TrackShim:
 
     ultralytics BYTETracker.update 返回 (N,9)：[x, y, w, h, idx, track_id, score, cls, det_idx]
 
-    ⚠ 关键（2026-10-03 由 DSH 修正）：这里的 **x,y 是 bbox 左上角**，
+    ⚠ 关键：这里的 **x,y 是 bbox 左上角**，
     但输入 xywhr 的 x,y 语义需与输出一致。实测发现：输入 xywhr 用**中心点**
     时，输出 x,y 恰好等于输入的中心点，且 w,h 不变 —— 说明该实现的
     x,y 直接沿用输入语义（即**中心点**）。
@@ -392,7 +392,7 @@ class ByteTrackWrapper:
         if not 0.0 <= self.track_high_thresh <= 1.0:
             raise ValueError("track_high_thresh 必须在 [0,1] 范围内")
 
-        # 2026-10-03 由 DSH 修复：原实现
+        # 原实现
         #   `from yolox.tracker.byte_tracker import BYTETracker`
         # —— yolox 包并不存在（本项目依赖的是 ultralytics），故永远 ImportError，
         # 永远降级为质心追踪（这是"追踪质量差"的根因之一）。
@@ -419,7 +419,7 @@ class ByteTrackWrapper:
 
     def update(self, detections: List[Dict], frame_width: int = 1280,
                frame_height: int = 720, frame_ts: float = None) -> Dict[int, Dict]:
-        """frame_ts: 视频时间（2026-10-04 由 DSH 新增，修复"用墙钟算速度"的 bug）
+        """frame_ts: 视频时间
 
         原先轨迹点一律用 time.time()，导致检测慢于视频时速度被低估数倍，
         且同一视频在不同机器上结果不同。传 frame_index/source_fps 即修正。
@@ -434,7 +434,7 @@ class ByteTrackWrapper:
             if d.get('class_name') in self.classes and d.get('confidence', 0.0) >= 0.3
         ]
 
-        # 2026-10-03 由 DSH 改造：ultralytics 的 BYTETracker 接收 Results 式对象，
+        # ultralytics 的 BYTETracker 接收 Results 式对象，
         # 返回 (N,9) numpy 数组（第 5 列为 track_id），与旧 yolox API 不同。
         # 这里用 _DetShim 打包输入、_TrackShim 解包输出，后续逻辑保持不变。
         boxes, confs, classes = [], [], []
@@ -653,7 +653,7 @@ class VehicleTracker:
 
     def update(self, detections: List[Dict], frame_width: int = 1280,
                frame_height: int = 720, frame_ts: float = None) -> Dict[int, Dict]:
-        """frame_ts: 视频时间（2026-10-04 由 DSH 新增，修复"用墙钟算速度"的 bug）
+        """frame_ts: 视频时间
 
         原先轨迹点一律用 time.time()，导致检测慢于视频时速度被低估数倍，
         且同一视频在不同机器上结果不同。传 frame_index/source_fps 即修正。

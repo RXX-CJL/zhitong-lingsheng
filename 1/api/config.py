@@ -14,7 +14,7 @@ PROJECT_ROOT = os.path.dirname(BASE_DIR)
 # 让 api/.env 真正生效：此前 .env.example 已写明"复制为 .env 填入 Key"，但项目
 # 没有加载器，导致环境变量拿不到值、明文 Key 只能留在 config_runtime.json。
 # 显式按路径加载，避免依赖 load_dotenv 的向上查找行为；dotenv 缺失或 .env 不
-# 存在时静默跳过，行为与未改动前完全一致（已由 DSH 于 2026-09-27 补充）。
+# 存在时静默跳过，行为与未改动前完全一致。
 try:
     from dotenv import load_dotenv as _load_dotenv
     _load_dotenv(os.path.join(BASE_DIR, '.env'))
@@ -28,7 +28,7 @@ class Config:
     PORT = int(os.environ.get('PORT', 8001))
     HOST = os.environ.get('HOST', '0.0.0.0')
     
-    # ★2026-10-06 由 DSH 修正（G12）：原来指向 PROJECT_ROOT，而 database.py 用的是
+    # 修正（G12）：原来指向 PROJECT_ROOT，而 database.py 用的是
     # 本文件所在目录（api/）——项目根那个是 **0 字节空壳**，凡是读 Config.DB_PATH
     # 做存在性/大小判断的地方（如 app.py 健康检查）都会得出假结论。
     # 现与 database.py 的 _DB_FILE 对齐（两者必须指向同一个文件）。
@@ -54,7 +54,7 @@ class Config:
     
     YOLO_BATCH_SIZE = int(os.environ.get('YOLO_BATCH_SIZE', 1))
 
-    # M02: 视频循环缓存配置（GPT §5）
+    # M02: 视频循环缓存配置
     FRAME_BUFFER_DURATION = int(os.environ.get('FRAME_BUFFER_DURATION', 30))  # 缓存时长秒
     FRAME_BUFFER_FPS = int(os.environ.get('FRAME_BUFFER_FPS', 10))  # 预期帧率
     EVENT_CLIP_BEFORE_SEC = int(os.environ.get('EVENT_CLIP_BEFORE_SEC', 5))  # 事件前秒数

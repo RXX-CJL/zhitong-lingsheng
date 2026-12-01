@@ -32,7 +32,7 @@ logger = logging.getLogger("zhitong_api")
 
 
 def _as_float(value, default: float = 0.0) -> float:
-    """把可能是"带单位字符串"的值安全转成 float（2026-10-02 由 DSH 补充）
+    """把可能是"带单位字符串"的值安全转成 float
 
     背景：vehicle_info['speed'] 等字段在上游是字符串（如 '85.6 km/h' 或 '0.0'），
     而 f"{x:.1f}" 对 str 会抛
@@ -345,7 +345,7 @@ class CloudCollaborator:
         doubao = cloud_result.get('doubao_result', {}) or {}
         deepseek = cloud_result.get('deepseek_result', {}) or {}
 
-        # ★2026-11-07 由 DSH 新增：把 judgment 字符串归一成三个 bool 字段。
+        # 把 judgment 字符串归一成三个 bool 字段。
         #
         # 为什么必须加（实测事故，有库内证据）：
         #   下游全部按 `is_violation_confirmed` / `is_uncertain` 读，
@@ -639,7 +639,7 @@ class CloudCollaborator:
         return result
 
     def _analyze_with_dual_images(self, original, annotated, violation_type, context_frames):
-        """双图 + 上下文帧分析（2026-10-03 由 DSH 修复）
+        """双图 + 上下文帧分析
 
         ⚠ 修复记录：原实现虽然接收 `context_frames` 参数，**却完全没用**，
         只把单张 annotated 图发给豆包：
@@ -729,7 +729,7 @@ class CloudCollaborator:
             }
 
     # ------------------------------------------------------------------
-    # 4.6 按事件分析（GPT §8）—— 云端 AI 只在事件触发后调用
+    # 4.6 按事件分析—— 云端 AI 只在事件触发后调用
     # ------------------------------------------------------------------
     def analyze_event(
         self,
@@ -740,7 +740,7 @@ class CloudCollaborator:
         event_type: str,
         trajectory: List,
     ) -> Dict[str, Any]:
-        """按事件分析 — 云端 AI 只在事件触发后调用（GPT §8）
+        """按事件分析 — 云端 AI 只在事件触发后调用
 
         与 consult_cloud（按帧分析）不同，本方法输入是事件视频+关键帧+轨迹+结构化上下文，
         输出保持 ai_trace v3 嵌套结构。
@@ -866,7 +866,7 @@ class CloudCollaborator:
                                     event_type: str, trajectory: List) -> str:
         """构建结构化上下文文本 prompt（附加到图片分析中）
 
-        2026-10-03 由 DSH 重写。原实现只给 AI 一行「速度: 37.9 km/h」——
+        重写。原实现只给 AI 一行「速度: 37.9 km/h」——
         一个**孤立数字，无来源、无标定、无推导链**。云端 AI 因此反复回答
         「静态图无法测速」「该速度值属于本地提供，无法验证」，364 条事件被
         rejected（实测云端原话）。**AI 的质疑是合理的**：它拿到的信息不足以
@@ -941,7 +941,7 @@ class CloudCollaborator:
                      "请给出 uncertain，并说明缺什么信息。")
         return "\n".join(lines)
 
-    # ★2026-11-07 由 DSH 新增：送审图里附加「信号灯放大特写」。
+    # 送审图里附加「信号灯放大特写」。
     #
     # 为什么加（实测，用户提出）：
     #   演示视频 dual_cam_demo_h264.mp4 是双摄合成，右下角有 CAM-2 SIGNAL HEAD 小窗。
@@ -1089,7 +1089,7 @@ class CloudCollaborator:
             y, x = row * tile_height, col * tile_width
             sheet[y:y + tile_height, x:x + tile_width] = tile
 
-        # ★2026-11-07 由 DSH 新增：底部追加一行「信号灯放大特写」。
+        # 底部追加一行「信号灯放大特写」。
         # 只在真有灯时追加；没有灯就原样返回，不改变原有行为。
         # 目的：让云端 AI 能看清灯色（整帧里灯只有 15x38 像素，AI 看不清）。
         # 只影响送审图，显示的帧不受影响（不会遮挡主画面）。
@@ -1247,7 +1247,7 @@ class CloudCollaborator:
 
     def _build_event_final_judgment(self, doubao_result: Dict, claude_result: Dict,
                                      deepseek_result: Dict, event_type: str) -> Dict[str, Any]:
-        """构建事件最终裁决（GPT §7：允许返回 uncertain）"""
+        """构建事件最终裁决"""
         try:
             # 构造与 process_cloud_response 兼容的 cloud_result 嵌套结构
             primary_result = (claude_result if claude_result and claude_result.get('success', False)
@@ -1255,7 +1255,7 @@ class CloudCollaborator:
             # 任一必要模型失败都不能把本地“疑似违规”伪装成云端已确认或已排除。
             # 应转人工复核，尤其避免 API 失败被 bool 默认值误当成 rejected。
             #
-            # ★2026-11-07 由 DSH 补：这里也要归一 judgment -> bool 字段。
+            # 补：这里也要归一 judgment -> bool 字段。
             #   实测 id=3946：豆包与 DeepSeek 都返回 judgment="rejected"，
             #   但本函数用 is_violation_confirmed 读，缺失 -> 双 False -> uncertain。
             def _norm(r):
@@ -1288,7 +1288,7 @@ class CloudCollaborator:
                 'confidence': float(primary.get('confidence_adjusted', 0.0) or 0.0),
             }
             final = self.process_cloud_response(local_result, cloud_result)
-            # GPT §7：允许返回 uncertain（process_cloud_response 在分歧时返回 pending_review）
+            # 允许返回 uncertain（process_cloud_response 在分歧时返回 pending_review）
             if final.get('judgment') == 'pending_review' or final.get('pending_review'):
                 final['judgment'] = 'uncertain'
                 final['explanation'] = 'AI 无法确认，证据不足或主辅模型存在分歧，需人工复核'

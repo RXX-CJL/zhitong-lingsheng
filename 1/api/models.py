@@ -195,7 +195,7 @@ class SystemStatistics(Base):
 
 
 class TrafficEventRecord(Base):
-    """交通事件记录表（GPT §10 证据链持久化）
+    """交通事件记录表
 
     对应 TrafficEvent + EvidenceChain 的全部字段，用于事件全生命周期落库。
     """

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """中文标注渲染器 —— 统一的"画框 + 中文标签"实现
 
-设计目标（2026-10-02 由 DSH 实现，用户需求）：
+设计目标：
   1. 车辆框：违规 → 红框 + 违规类型；正常 → 绿框（不显示违规类型）
   2. 左上角标签：ID / 速度 / 车牌 / 违规类型（全中文）
   3. 红绿灯框：按颜色着色 + 标注"红灯/黄灯/绿灯"
@@ -36,7 +36,7 @@ _font_cache: Dict[int, ImageFont.FreeTypeFont] = {}
 _font_path: Optional[str] = None
 _font_lock = threading.Lock()
 
-# ★★2026-10-09 由 DSH 新增：**绘制侧关联统计**（让"每辆车几个框"可被外部观测）
+# **绘制侧关联统计**（让"每辆车几个框"可被外部观测）
 #
 # 为什么必须可观测（本项目血泪教训 T75）：
 #   "每辆车两个框"这个 bug 的真身是"detection 关联不到 track -> 主循环画车型标签
@@ -92,7 +92,7 @@ def get_font(size: int = 18) -> Optional[ImageFont.FreeTypeFont]:
 # 颜色（BGR，与 OpenCV 一致）
 COLOR_NORMAL = (80, 220, 80)        # 正常：绿
 COLOR_VIOLATION = (60, 60, 235)     # 违规：红
-# ★2026-10-09 由 DSH 新增：**还没拿到追踪 ID 的检测框 = 灰**
+# **还没拿到追踪 ID 的检测框 = 灰**
 #
 # 用户原话："没有ID要不直接用灰色框就行了（刚好和正常行驶的绿框和违规行驶的红框
 # 分开来），什么都不用显示"。
@@ -109,7 +109,7 @@ COLOR_TEXT_FG = (255, 255, 255)     # 标签文字
 COLOR_TEXT_STROKE = (15, 15, 15)    # 文字描边色（替代色块保证可读性，2026-10-04 新增）
 COLOR_ARROW = (240, 200, 60)        # 方向箭头（青蓝，与红绿框区分）
 
-# ★★2026-10-09 由 DSH 新增：**红绿灯类名集合（唯一权威版本）**
+# **红绿灯类名集合（唯一权威版本）**
 #
 # 为什么要有这个常量（真实 bug，2026-10-09 定位）：
 #   绘制侧原先把"是不是红绿灯"硬编码成两个名字：
@@ -134,7 +134,7 @@ TRAFFIC_LIGHT_CLASS_NAMES = frozenset(
 def _direction_vector(veh, tracked_history=None):
     """推导车辆行进方向（单位向量，图像坐标系：x 向右、y 向下）
 
-    优先级（2026-10-03 由 DSH 实现）：
+    优先级：
       ① 轨迹历史：用最近若干个 center 点做线性拟合（比首尾两点抗抖动）
       ② tracker 给出的 direction 字段（中文/英文枚举）
     返回 None 表示无法判定（车辆静止或历史不足）。
@@ -208,7 +208,7 @@ class AnnotationRenderer:
         self.line_thickness = line_thickness
         self.box_alpha = box_alpha
         self.mode = os.environ.get('ANNOTATION_MODE', 'minimal')
-        # 极简档线条收细（2026-10-04 由 DSH 新增）：减少遮挡
+        # 极简档线条收细：减少遮挡
         self.thin_thickness = max(1, int(line_thickness) - 1)
         self._font = get_font(font_size)
         self._small_font_size = max(11, font_size - 5)
@@ -226,7 +226,7 @@ class AnnotationRenderer:
         一次性把所有文本画到同一张 PIL 图上，避免每段文字都做
         BGR<->RGB 与 ndarray<->Image 的往返（性能关键）。
 
-        2026-10-04 由 DSH 修改 —— **默认不再画文字底色**：
+        修改 —— **默认不再画文字底色**：
           原来把 bbox 的框色当作底色画成实心矩形（绿框配绿底、红框配红底），
           一块块实心色块在多车场景下非常挡视野（用户反馈"这才是最挡的"）。
           现在改为「无底色 + 深色描边」：靠 stroke 保证在任何背景上都可读，
@@ -278,7 +278,7 @@ class AnnotationRenderer:
     # ------------------------------------------------------------------
     def _draw_direction_arrow(self, frame, bbox, veh, is_violation,
                               mode: str = "minimal", unknown: bool = False):
-        """画行进方向箭头（2026-10-04 由 DSH 抽成方法）
+        """画行进方向箭头
 
         为什么抽出来：原先箭头代码只写在**兜底循环**（遍历 tracked_vehicles）里，
         而实际车辆是被**主循环**（遍历 detections）画的，兜底循环遇到已画过的
@@ -352,7 +352,7 @@ class AnnotationRenderer:
         plate_of_track = plate_of_track or {}
 
         # 违规车辆集合：track_id -> 中文违规类型
-        # 映射策略（2026-10-02 由 DSH 实现）：违规对象来自两条链路，字段形态不同——
+        # 映射策略：违规对象来自两条链路，字段形态不同——
         #   - 行为引擎：带 vehicle_id（= track_id）            -> 直接可用
         #   - 规则引擎：只有 evidence / location（无 track_id） -> 需按 bbox/点位归属推断
         # 因此这里做多来源取值 + 空间匹配，避免"红框永不出现"。
@@ -386,7 +386,7 @@ class AnnotationRenderer:
                 _unmatched.append((v, cn))
 
         # 追踪车辆的空间索引，用于给"无 ID 违规"找归属
-        # ★2026-10-09 由 DSH 收敛：不再自己重新遍历一遍，改用 _build_track_index()
+        # 收敛：不再自己重新遍历一遍，改用 _build_track_index()
         # （同一个 render() 里原本有两处几乎相同的索引构建代码，容易改一处漏一处）
         _by_id_i, _by_bbox_i, track_boxes = _build_track_index(tracked_vehicles)
 
@@ -443,7 +443,7 @@ class AnnotationRenderer:
 
         # 建立 detection -> track 的索引（兼容 detections 与 tracked_vehicles 分开传入）
         #
-        # ★★2026-10-09 由 DSH 修正（"每辆车两个框"的根治点，设计单 §12.3 方案 B）
+        # 修正（"每辆车两个框"的根治点，设计单 .3 方案 B）
         # 旧实现是 **bbox 精确匹配**：
         #     bbox_to_track[tuple(int(x) for x in bb[:4])] = veh
         # 而框位置预测会把 tracked_vehicles 的框平移成带小数的值 -> 取整后**不再等于**
@@ -469,7 +469,7 @@ class AnnotationRenderer:
             cls = (det.get("class_name") or "").lower()
 
             # 红绿灯单独处理
-            # ★2026-10-09 由 DSH 修正：改用模块级权威名单 TRAFFIC_LIGHT_CLASS_NAMES。
+            # 改用模块级权威名单 TRAFFIC_LIGHT_CLASS_NAMES。
             # 原来这里只认 5 个名字（且与检测侧名单不一致）—— 见该常量处的说明：
             # 上游实际输出的是 COCO 原生 "traffic light"（带空格）与判色裸色名
             # red/green/yellow，两者都会漏网到下面的车辆绘制分支。
@@ -506,14 +506,14 @@ class AnnotationRenderer:
                 _assoc_stats['none'] += 1
 
             is_violation = tid is not None and tid in viol_by_track
-            # ★2026-10-09 由 DSH 修正（用户口径）：**没拿到追踪 ID 就画灰框、不写字**。
+            # 修正（用户口径）：**没拿到追踪 ID 就画灰框、不写字**。
             # 三色分工：绿=正常 / 红=违规 / **灰=尚未追踪**（跟踪器刚建或刚丢时的过渡帧）
             if tid is None:
                 color = COLOR_UNKNOWN
             else:
                 color = COLOR_VIOLATION if is_violation else COLOR_NORMAL
 
-            # ---- 分级显示（2026-10-04 由 DSH 新增，用户需求）---------------
+            # ---- 分级显示---------------
             # 注意：**这里是主绘制循环**（遍历 detections），另有一个遍历
             # tracked_vehicles 的兜底循环。两处都要服从同一档位，否则改一处
             # 看不到效果（实测踩过：先只改了兜底循环）。
@@ -555,7 +555,7 @@ class AnnotationRenderer:
                 texts.append((label, x1, max(2, y1 - fsz - 6),
                               COLOR_TEXT_FG, color, fsz))
 
-            # 方向箭头（主循环也要画 —— 2026-10-04 由 DSH 修复）
+            # 方向箭头
             # ★2026-10-09：tid is None（灰框）时不画箭头 —— 没有追踪轨迹就没有方向依据
             self._draw_direction_arrow(frame, (x1, y1, x2, y2), veh or {},
                                        is_violation, mode, unknown=(tid is None))
@@ -576,13 +576,13 @@ class AnnotationRenderer:
                 continue
             is_violation = tid_i in viol_by_track
             color = COLOR_VIOLATION if is_violation else COLOR_NORMAL
-            # 极简档框线收细（2026-10-04 由 DSH 新增）：减少画面遮挡
+            # 极简档框线收细：减少画面遮挡
             _lw = (self.thin_thickness
                    if getattr(self, "mode", "minimal") == "minimal"
                    else self.line_thickness)
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, _lw)
 
-            # ---- 分级显示（2026-10-04 由 DSH 新增，用户需求）---------------
+            # ---- 分级显示---------------
             # 背景：车辆多时"框+ID+速度+车牌+方向箭头+违规标签"全画在画面上
             # 会严重遮挡视野（截图中 8+ 辆车同时标注）。用户要求：
             #   **画面只留 ID 与方向箭头，其余信息移到左侧信息栏**。
@@ -611,7 +611,7 @@ class AnnotationRenderer:
                 texts.append((" ".join(parts), x1, max(2, y1 - fsz - 6),
                               COLOR_TEXT_FG, color, fsz))
 
-            # ---- 行进方向箭头（2026-10-03 由 DSH 新增，用户需求）----------
+            # ---- 行进方向箭头----------
             # 目的：让"逆行"判定肉眼可验证 —— 箭头指向车辆实际行进方向，
             #       与道路规定方向（scene_config['road_direction']）不一致即为逆行。
             # 画法：从 bbox 中心沿方向向量画箭头，逆行时用红色并加粗（突出告警）。
@@ -622,14 +622,14 @@ class AnnotationRenderer:
                 if vec is not None:
                     dx, dy = vec
                     bw, bh = max(1.0, x2 - x1), max(1.0, y2 - y1)
-                    # 分级显示下箭头也要收细（2026-10-04 由 DSH 调整）
+                    # 分级显示下箭头也要收细
                     # minimal: 更短更细，只表达方向，不抢视线
                     if mode == "minimal":
                         L = max(22.0, min(64.0, max(bw, bh) * 0.38))
                         thick = 3
                         white_pad = 2
                     else:
-                        # 标准/详细档保持醒目（2026-10-03 由 DSH 调整：
+                        # 标准/详细档保持醒目（调整：
                         # 原 18-60px/2px 细箭头在截图里几乎看不清）
                         L = max(34.0, min(110.0, max(bw, bh) * 0.55))
                         thick = 5 if is_violation else 4
@@ -649,7 +649,7 @@ class AnnotationRenderer:
             # --------------------------------------------------------------
 
         # ---------------- 红绿灯框 ----------------
-        # 2026-10-04 由 DSH 修复（用户反馈"标注重叠"）：
+        # 修复（用户反馈"标注重叠"）：
         # 问题：YOLO 会把同一根灯杆上的多个灯头、以及灯箱的黄色外壳各检出一个框，
         #       渲染器**直接逐个画**，于是画面上出现多个重叠框 + 多个"黄灯"标签。
         #       用户观察到的"一个红绿灯侧面全是黄的被误认为黄灯"就是这个现象。
@@ -679,7 +679,7 @@ class AnnotationRenderer:
         # 一次性绘制所有中文文本
         frame = self.draw_texts(frame, texts)
 
-        # ★2026-10-09 由 DSH 新增：登记本帧的关联统计（供 /status 的 box_draw_stats）
+        # 登记本帧的关联统计（供 /status 的 box_draw_stats）
         # 只在**真的画了框**的路径上统计；判定语义与此无关。
         _n_main = 0
         for d in detections:
@@ -724,7 +724,7 @@ _default_lock = threading.Lock()
 
 
 def _build_track_index(tracked_vehicles):
-    """把 tracked_vehicles 整理成渲染器可直接用的索引（2026-10-09 由 DSH 新增）
+    """把 tracked_vehicles 整理成渲染器可直接用的索引
 
     Args:
         tracked_vehicles: `{track_id: {'id','bbox',...}}`（**必须是 dict**，
@@ -763,7 +763,7 @@ def _build_track_index(tracked_vehicles):
 def _match_track_for_detection(det, by_id, by_bbox, boxed, used_ids,
                                tol: float = 3.0, iou_min: float = 0.15,
                                dist_frac: float = 0.30):
-    """把一条 detection 关联到某辆追踪车辆（2026-10-09 由 DSH 新增）
+    """把一条 detection 关联到某辆追踪车辆
 
     ★★ 这是"每辆车两个框"的根治点（设计单 §12.3 方案 B）。
     旧实现的关联方式是 **bbox 精确匹配**：
@@ -866,7 +866,7 @@ def _match_track_for_detection(det, by_id, by_bbox, boxed, used_ids,
 
 
 def _dedupe_traffic_lights(tls, iou_thr: float = 0.55):
-    """红绿灯去重（2026-10-04 由 DSH 新增）
+    """红绿灯去重
 
     用户反馈："标注好像有重叠（比如黄灯）"、"有一个红绿灯的侧面全是黄的，
     被误认为是黄灯了"。

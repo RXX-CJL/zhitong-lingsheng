@@ -1,5 +1,5 @@
 /**
- * ECharts 主题：智瞳亮色 zt-light（2026-10-23 由 DSH 重写）
+ * ECharts 主题：智瞳亮色 zt-light
  *
  * 变更原因（决策 3 选 A）：
  *   原文件是深色主题 zt-dark（backgroundColor 近黑 #12151A），

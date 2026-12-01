@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """真实车速测量（视频测速法）—— 像素位移 -> 实际距离
 
-★★★ 2026-10-06 由 DSH 重写几何部分。根因与实测证据见
+重写几何部分。根因与实测证据见
     `E:\\output\\_speed_calibration_verdict.md`（本轮结论报告）。
 
 四条标定路径（按优先级，A 最推荐）：
@@ -125,7 +125,7 @@ class SpeedCalibrator:
         self.cam_world_x = float(s.get("camera_world_x") or 0.0)
         self.cam_world_y = float(s.get("camera_world_y") or 0.0)
         # ★是否**人工显式**给了相机几何（决定能否走 A 主路径）
-        # 2026-10-06 由 DSH 收紧两次，两次都是实测踩出来的：
+        # 收紧两次，两次都是实测踩出来的：
         #   ① 原用 any(...)：只填一项也会被当成"有相机几何"，然后拿另两项的
         #      默认值去算 —— 算出一个看着像已标定、实际 RMS 94m 的比例尺。
         #   ② 改成 all(k in s ...) 后又踩第二个坑：前端清空字段时发的是
@@ -143,7 +143,7 @@ class SpeedCalibrator:
         self.warnings = []
 
         # ① 显式 ppm
-        # ★2026-10-06 由 DSH 修正（实测 bug）：原来只要 s 里有 pixel_per_meter
+        # 修正（实测 bug）：原来只要 s 里有 pixel_per_meter
         #   就占用 ppm_ref，而下面的几何路径条件是 `if not self.ppm_ref` ——
         #   于是几何标定**永远被挡住**。
         #   真实触发链路：realtime_detector.py 的 scene_config 默认塞了
@@ -164,7 +164,7 @@ class SpeedCalibrator:
                 pass
 
         # ② 车道宽标定（优先于 ①，因为不需要测像素）
-        # ★2026-10-06 由 DSH 补第三个漏网分支（真浏览器里抓到的）：
+        # 补第三个漏网分支（真浏览器里抓到的）：
         #   与 ① 同一个病根 —— 只要 scene 标注里有历史遗留的 lane_width_px，
         #   它就会**抢在相机几何之前**当上标定依据。实测现场：请求体里明明带了
         #   完整的 camera_height_m/pitch/fov，后端却回 method=lane_width，
@@ -184,7 +184,7 @@ class SpeedCalibrator:
                 pass
 
         # ③ 斑马线标定（用四边形的横向跨度）
-        # ★2026-10-06 由 DSH 同上收紧：显式相机参数优先于这条区域推导路径。
+        # 同上收紧：显式相机参数优先于这条区域推导路径。
         if not self._explicit_cam and not self.ppm_ref and self.crosswalk_zones:
             try:
                 poly = self.crosswalk_zones[0]
@@ -200,7 +200,7 @@ class SpeedCalibrator:
             except (TypeError, ValueError, IndexError):
                 pass
 
-        # 兜底 1：地面平面几何标定（2026-10-04 由 DSH 新增）
+        # 兜底 1：地面平面几何标定
         # ─────────────────────────────────────────────────────────────
         # ⚠ 当前状态：**仅在人工显式标注相机参数时启用**。
         #
@@ -282,7 +282,7 @@ class SpeedCalibrator:
         #     保留为工具函数与对照实现。
 
         # ── 兜底：用**车道数**估算（D 路径 = 真正无标定）──────────────────
-        # 2026-10-03 由 DSH 改进。原实现直接 frame_width / 14.0，
+        # 改进。原实现直接 frame_width / 14.0，
         # 隐含假设"整幅画面横向就是 14 米"，对典型路口监控严重失真
         # （画面常横向覆盖 30-40 米：双向多车道 + 非机动车道 + 人行道），
         # 实测导致 ppm 高估 2-3 倍、车速被低估 2-3 倍。
@@ -328,7 +328,7 @@ class SpeedCalibrator:
     def ppm_at(self, y: float) -> float:
         """某 y 处的 pixels-per-meter（沿画面中线的纵向比例尺）
 
-        2026-10-06 由 DSH 改为**优先用反投影**：与 ground_point() 同一套几何，
+        改为**优先用反投影**：与 ground_point() 同一套几何，
         避免"比例尺"与"反投影"两个实现互相打架（历史上正是这样翻车的）。
         """
         if self.unproject is not None:
@@ -459,7 +459,7 @@ class SpeedCalibrator:
 
 
 # ---------------------------------------------------------------------------
-# 帧率补偿表（2026-10-03 由 DSH 基于实测数据标定）
+# 帧率补偿表
 #
 # 背景：ByteTrack 的卡尔曼滤波会**平滑**轨迹，帧率越低平滑偏置越大 ->
 # 总位移被低估 -> 车速被低估。实测（合成轨迹，真值 60 km/h，y=430）：
@@ -478,7 +478,7 @@ class SpeedCalibrator:
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
-# 地面平面标定（2026-10-04 由 DSH 新增）—— 修复 assumed_lanes 的系统性高估
+# 地面平面标定—— 修复 assumed_lanes 的系统性高估
 #
 # 实测问题（CARLA 26m 高、俯角 35°、2560x1440 的监控机位）：
 #     几何真值:          ppm 随画面行从 4.1 变到 28.2
@@ -515,7 +515,7 @@ def ground_plane_ppm(v: float, frame_h: int, frame_w: int,
                      height_m: float, pitch_deg: float, fov_deg: float):
     """画面第 v 行处、地面平面上的 pixels-per-meter（几何近似）
 
-    ★2026-10-06 由 DSH 更正定性：**本函数的数学是对的**，可以放心用。
+    更正定性：**本函数的数学是对的**，可以放心用。
       与独立推导的解算反投影（make_unprojector）对照，同一机位下比值 **1.001~1.003**。
 
     ⚠ 被推翻的旧结论：本函数此前被标注为"已被 580 样本证明系统性偏小 0.61 倍、
@@ -565,7 +565,7 @@ def ground_plane_ppm(v: float, frame_h: int, frame_w: int,
 
 
 # ---------------------------------------------------------------------------
-# ★地面单应矩阵（2026-10-06 由 DSH 新增）—— 取代上面的 ground_plane_ppm
+# 地面单应矩阵—— 取代上面的 ground_plane_ppm
 #
 # 为什么需要它：
 #   上面那个模型系统性偏小 0.61 倍（实测），且缺横向分量。
@@ -588,7 +588,7 @@ def make_unprojector(cam_height_m: float, pitch_deg: float, fov_deg: float,
                      cam_world_x: float = 0.0, cam_world_y: float = 0.0):
     """构造「像素 -> 地面局部米制」的解析反投影函数。
 
-    ★★ 2026-10-06 由 DSH **修正符号**并验证。**这是本项目测速标定的推荐路径。**
+    **修正符号**并验证。**这是本项目测速标定的推荐路径。**
 
     ── 相机基（正交，必须成对满足 fwd·up = 0）──────────────────────────
         fwd   = ( cos p·cos y,  cos p·sin y,  sin p)      ← p 向下为负 -> fwd.z < 0
@@ -815,7 +815,7 @@ def ground_plane_homography(cam_height_m: float, pitch_deg: float, fov_deg: floa
                             span_m: float = 120.0, lateral_m: float = 40.0):
     """由相机参数构造「像素 -> 地面米制」单应矩阵（可选路径）。
 
-    ⚠2026-10-06 由 DSH 记录：**本函数不是推荐路径，请优先用 make_unprojector()。**
+    ⚠ 记录：**本函数不是推荐路径，请优先用 make_unprojector()。**
 
     背景（三次失败记录，供后人避坑）：
       失败1：另推一份"等价"针孔式构造矩阵 -> 与验证用的 3D 投影不一致，差 58 m。
@@ -896,11 +896,11 @@ def pixel_to_ground_m(Hinv, u: float, v: float):
         return None
 
 
-# 测速物理防护阈值（2026-10-04 由 DSH 新增，见 speed_from_history 注释）
+# 测速物理防护阈值
 MIN_TRUSTED_PPM = 3.0        # 低于此 ppm 说明目标太远，几何精度不足 -> 不测速
 MAX_PLAUSIBLE_KMH = 180.0    # 换算结果超过此值判为无效（国内公路上限 120，留余量）
 
-# ★★2026-11-07 由 WorkBuddy 新增：**最小测速距离**（近场不可测，宁可不出数）。
+# **最小测速距离**（近场不可测，宁可不出数）。
 #   实测（CARLA 恒速 13.2 km/h，场景清空后唯一候选，逐样本对照）：
 #       距离 16m -> 误差 -23.4%      距离 26m -> 误差 -15.2%
 #       距离 22m -> 误差 -19.0%      距离 30m -> 误差 -10.5%
@@ -950,7 +950,7 @@ def fps_compensation(fps: float) -> float:
 def _track_samples(history: List[Dict], max_samples: int, frame_h: float = None):
     """从轨迹历史提取 [(t, 像素点, 是否被画面底边裁剪)] —— 优先取 **bbox 底边中点（触地点）**
 
-    2026-10-06 由 DSH 新增。为什么不用 `center`：
+    新增。为什么不用 `center`：
       框中心悬在车身上方约 0.7m，把它当地面点反投影，近处会系统性偏近
       （真实帧实测差 0.5~1.5m），且偏差随距离变化 -> 速度被扭曲。
       底边中点 ≈ 轮胎触地；对"车尾朝向相机"的情形它是个**恒定**偏移，
@@ -1001,7 +1001,7 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
 
     history: [{'center': (x,y), 'bbox': [x1,y1,x2,y2], 'timestamp': t}, ...]
 
-    ★2026-10-06 由 DSH 改为**端点反投影**为主路径：
+    改为**端点反投影**为主路径：
         取轨迹里可解的首末两点 -> 各自反投影到地面 -> 量地面距离 / 时间。
       为什么不再用"平均 y 处一个 ppm × 像素速度"：
         目标在 1 秒内可能从 15m 跑到 34m，ppm 变化 2~3 倍，用单点比例尺必然失真；
@@ -1027,7 +1027,7 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
         out["confidence"] = "unavailable"
         return out
 
-    # ★★2026-11-07 由 WorkBuddy 新增：**最小样本数门槛**。
+    # **最小样本数门槛**。
     #   实测（CARLA 恒速 13.2 km/h，场景清空后唯一候选，无匹配歧义）：
     #     跟踪器刚捕获车辆的第 2~4 帧 -> 测速误差 -38% ~ -48%（严重低估）
     #     历史点攒够 10 帧后          -> 误差 0% ~ +5%
@@ -1074,7 +1074,7 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
     y_avg = sum(ys) / len(ys) if ys else calibrator.y_ref
     px_per_sec = total_px / total_dt
 
-    # ---- 物理合理性防护（2026-10-04 由 DSH 新增）------------------------
+    # ---- 物理合理性防护------------------------
     # 现场实测踩到的坑：CARLA 视频里 bbox 位于 y=102（画面极上端＝远处），
     # 几何模型的 ppm 在该处趋近 0 -> px/ppm 爆炸 -> 算出 **158.6 km/h**，
     # 而真值是 22 km/h。这不是算法错，是**几何模型在接近地平线时失效**。
@@ -1093,11 +1093,11 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
         out["y_avg"] = round(y_avg, 1)
         return out
 
-    # ---- ★主路径：端点反投影 -> 地面距离（2026-10-06 由 DSH 新增）------
+    # ---- 主路径：端点反投影 -> 地面距离------
     kmh_raw = None
     dist_m = None
     estimator = None
-    # ★★2026-11-07 由 WorkBuddy 新增：**近场不可测则不出数**。
+    # **近场不可测则不出数**。
     #   判据：反投影得到的前向距离（相机到目标的水平距离）需 >= MIN_MEASURABLE_DIST_M。
     #   依据见常量处的实测表（近场误差 -23% ~ -15%，随距离单调收敛）。
     #   注意：这里用**最远**样本的距离做判定 —— 回归窗口里只要有足够远的样本，
@@ -1124,7 +1124,7 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
             pass
 
     if calibrator.unproject is not None:
-        # ★2026-11-07 由 WorkBuddy 修正：**剔除被画面边缘裁剪的样本**。
+        # **剔除被画面边缘裁剪的样本**。
         #   背景（实测）：车辆**部分出画**时，YOLO 的 bbox 底边会被裁到画面边界，
         #   于是「底边中点=轮胎触地点」这个前提失效（拿到的不是触地点）。
         #   该点反投影出来的地面位置**偏近很多**（近处地面的深度对像素极其敏感），
@@ -1133,7 +1133,7 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
         #   约 5 个采样点后收敛到 15~17km/h（误差 ±4%）。
         #   判据：bbox 底边落在画面底边附近（被裁） -> 该样本不参与端点选取。
 
-        # ★★2026-11-07 由 WorkBuddy 重写：**最小二乘回归测速**（替换端点差分+中位数）。
+        # **最小二乘回归测速**（替换端点差分+中位数）。
         #
         # 为什么必须换（实测证据，CARLA 恒速 15.93 km/h）：
         #   把每个采样点的「bbox 底边中点」反投影到地面后，与 CARLA 真值 x 比较，
@@ -1205,7 +1205,7 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
                               for i in range(_n)]
                     _rms = math.sqrt(sum(r * r for r in _resid) / _n)
                     _span = _ts[-1] - _ts[0]
-                    # ★★2026-11-07 由 WorkBuddy 新增：**按深度加权的鲁棒回归**。
+                    # **按深度加权的鲁棒回归**。
                     #   实测根因（CARLA 恒速 13.2 km/h，场景清空后唯一候选）：
                     #     近场（14~26m）测速低估 −20% ~ −26%，远场（33m+）误差 <1%。
                     #   逐样本反解残差显示：触点偏置在**全场恒定在 4.1~5.5m**
@@ -1333,7 +1333,7 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
         out["estimator"] = estimator
         return out
 
-    # ---- 帧率补偿 + 测量质量自检（2026-10-03 由 DSH 新增）--------------
+    # ---- 帧率补偿 + 测量质量自检--------------
     # 帧率：优先用调用方给的；否则从平均 dt 反推
     fps = None
     try:
@@ -1344,7 +1344,7 @@ def speed_from_history(history: List[Dict], calibrator: SpeedCalibrator,
     except (TypeError, ValueError, ZeroDivisionError):
         fps = None
     comp = fps_compensation(fps) if fps else 1.0
-    # 2026-10-03 由 DSH 修正：补偿**默认关闭**。
+    # 补偿**默认关闭**。
     # 原因：补偿表是用**单次测量**拟合的（每帧率只跑一次），而 tracker 的
     # 像素速度测量方差本身达 ±30%。用它去补偿会产生**过补偿** ->
     # 车速被高估 -> 误报超速（比漏报更严重）。重复实验证实：

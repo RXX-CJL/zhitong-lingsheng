@@ -90,7 +90,7 @@ class TestEventStateEnum(unittest.TestCase):
 class TestTrafficEventDataclass(unittest.TestCase):
 
     def test_dataclass_fields(self):
-        """测试 TrafficEvent 数据类包含 GPT §10 全部字段"""
+        """测试 TrafficEvent 数据类包含 全部字段"""
         expected_fields = {
             'event_id', 'event_type', 'track_id', 'state',
             'trigger_time', 'created_at', 'updated_at',

@@ -2,7 +2,7 @@
 """
 TASK-029 M09: 交通事件闭环系统集成自检脚本
 
-依据 GPT §21 验证 7 个集成点：
+依据 验证 7 个集成点：
   1) CircularFrameBuffer 基本功能
   2) TrafficEventEngine 事件创建 + 状态转换
   3) EvidenceChain 从事件构建
@@ -83,7 +83,7 @@ def test_traffic_event_engine():
     try:
         from traffic_event_engine import EventState, TrafficEvent, TrafficEventEngine
 
-        # 状态数验证（GPT §7 要求 8 状态）
+        # 状态数验证
         states = list(EventState)
         state_ok = len(states) == 8
         state_names = [s.name for s in states]
@@ -190,7 +190,7 @@ def test_cloud_collaborator_analyze_event():
                   error="analyze_event 方法不存在或不可调用")
             return
 
-        # 检查方法签名（应包含 GPT §8 要求的全部入参）
+        # 检查方法签名
         sig = inspect.signature(method)
         param_names = list(sig.parameters.keys())
         required_params = ["event_clip_frames", "key_frames", "vehicle_info",
@@ -261,7 +261,7 @@ def test_api_routes_registered():
             if hasattr(route, "path"):
                 registered_paths.add(route.path)
 
-        # GPT §M07 要求的 6 个事件路由
+        # §M07 要求的 6 个事件路由
         required_paths = [
             "/api/realtime/events",
             "/api/realtime/events/active",

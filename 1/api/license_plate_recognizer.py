@@ -227,7 +227,7 @@ class LicensePlateRecognizer:
             enhanced = self._enhance_plate_image(image)
 
             # PaddleOCR 识别
-            # ★2026-11-07 由 DSH 修复（PaddleOCR 3.x 兼容，实测踩到）：
+            # 修复（PaddleOCR 3.x 兼容，实测踩到）：
             #   原实现是 `self._ocr_engine.ocr(enhanced, cls=True)` + 按 2.x 的
             #   `[[ [box], (text, conf) ], ...]` 结构解析。PaddleOCR 3.7.0 实际行为：
             #     · ocr() 只是 predict() 的别名，**不接受 cls 关键字**

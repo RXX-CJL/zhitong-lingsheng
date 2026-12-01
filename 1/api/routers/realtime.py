@@ -118,7 +118,7 @@ def start_detection(request: StartDetectionRequest):
         )
     # start_camera 内部 cv2.VideoCapture 为阻塞调用，放线程池执行
     try:
-        # ★2026-11-07 由 DSH 修复（BUG-3，实测踩到）：
+        # 修复（BUG-3，实测踩到）：
         #   原实现无条件调 start_camera()，而它内部会把 source_type 强制写成
         #   "camera" 或 "video"（realtime_detector.py:656 / :721），
         #   于是「先 POST /source {source_type:carla} 再 POST /start」这个顺序
@@ -140,7 +140,7 @@ def start_detection(request: StartDetectionRequest):
                     status_code=409,
                 )
         elif cur_src == "video":
-            # ★2026-11-07 由 DSH 修复（BUG-3 的 video 分支，实测踩到）：
+            # 修复（BUG-3 的 video 分支，实测踩到）：
             #   上面只对 carla 做了跳过，video 落到 else -> start_camera(video_path=None)
             #   -> classify_source(None) 判成 camera -> 转而打开本机摄像头。
             #   实测证据：/source{video, video_path:X} 返回 success=true，
@@ -228,7 +228,7 @@ def get_class_mode():
     })
 
 class WebSocketClientProxy:
-    """WebSocket 的轻量代理（2026-10-23 由 DSH 从 ConnectionManager 内部类提出来）
+    """WebSocket 的轻量代理
 
     修的两个既有缺陷：
       ① 反注册永远匹配不上：原 _create_client_proxy() 每次调用都 **新建** 一个内部类实例，
@@ -417,7 +417,7 @@ def get_tracked_vehicles():
 def get_zoom_frame(track_id: Optional[int] = None,
                    cx: Optional[int] = None, cy: Optional[int] = None,
                    scale: float = 2.0, quality: int = 88):
-    """按目标裁剪并放大当前帧（2026-10-03 由 DSH 新增）
+    """按目标裁剪并放大当前帧
 
     用途：支撑直播页的"拉近-定格-拉远"抓拍动画。
     前端无法从 MJPEG 流拿到原始帧，故由后端按目标框裁剪返回 JPEG。
@@ -480,7 +480,7 @@ def get_zoom_frame(track_id: Optional[int] = None,
 
 @router.get("/evidence")
 def list_realtime_evidence(limit: int = 24, violation_type: Optional[str] = None):
-    """列出实时抓拍的证据图（2026-10-03 由 DSH 新增）
+    """列出实时抓拍的证据图
 
     数据来源：Config.UPLOAD_DIR 下的 realtime_{类型}_{时间戳}.jpg
     这些是**原始整帧**（未裁剪、未放大），用于证据留存。
@@ -494,7 +494,7 @@ def list_realtime_evidence(limit: int = 24, violation_type: Optional[str] = None
             return JSONResponse(content={"success": True, "data": [], "dir": d,
                                          "message": "证据目录不存在"})
         import re as _re
-        # ★★2026-10-06 由 DSH 修复（实测性能问题，很可能是用户反馈"刷新页面卡住"的元凶）：
+        # 修复（实测性能问题，很可能是用户反馈"刷新页面卡住"的元凶）：
         #   原实现 `glob(realtime_*.jpg)` -> 对**每一个**文件 os.stat() -> 排序 -> 才切片 limit。
         #   现场实测：uploads/ 下有 4526 个文件（其中 4513 张实时抓拍），
         #   于是**每次请求要 stat 4513 次、却只返回 24 条** -> 稳定 **500ms**；
@@ -508,7 +508,7 @@ def list_realtime_evidence(limit: int = 24, violation_type: Optional[str] = None
                 nm = e.name
                 if not (nm.startswith("realtime_") and nm.endswith(".jpg")):
                     continue
-                # ★2026-10-10 由 DSH 放宽：文件名的时间戳现在带**毫秒**，且用 `-` 与
+                # 放宽：文件名的时间戳现在带**毫秒**，且用 `-` 与
                 #   秒部分分隔（`realtime_{类型}_{YYYYmmdd}_{HHMMSS}-{mmm}.jpg`）。
                 #   用 `-` 而不是 `_` 是为了让"最后一段下划线后是时间戳"的
                 #   类型解析规则继续成立（否则类型会变成 red_light_221353）。
@@ -526,7 +526,7 @@ def list_realtime_evidence(limit: int = 24, violation_type: Optional[str] = None
         entries.sort(key=lambda x: x[0], reverse=True)   # 新的在前
         total = len(entries)
 
-        # ★★2026-10-10 由 DSH 新增：**给抓拍证据补上关键信息**（用户要求
+        # **给抓拍证据补上关键信息**（用户要求
         #   "只要下方的违规抓拍证据能有记录就行，而且最好要有违法时间等关键信息"）。
         #   原先这里只回 文件名/类型/大小/时间(来自文件名)，看不出：
         #     · 违法时间（精确到秒的真实时间，而不是文件名里的紧凑格式）
@@ -626,7 +626,7 @@ def update_settings(patch: dict):
 
 @router.get("/vehicles")
 def get_vehicles_split():
-    """车辆左右分流列表（2026-10-03 由 DSH 新增，供直播页三栏布局使用）
+    """车辆左右分流列表
 
     返回：
       clean     - 未违规车辆（左栏）：ID / 类型 / 速度 / 方向 / 车牌
@@ -642,7 +642,7 @@ def get_vehicles_split():
             tracked = dict(d.tracked_vehicles or {})
             plates = dict(getattr(d, "_plate_cache", {}) or {})
             violations = list(getattr(d, "_last_violations", []) or [])
-            # 带时效的最近违规优先（2026-10-03 由 DSH 新增）
+            # 带时效的最近违规优先
             # _last_violations 在有违规的帧才非空，且无违规帧立刻清空；
             # 违规受确认时长/冷却期抑制，导致页面几乎读不到 -> 右栏恒空。
             recent = []
@@ -670,7 +670,7 @@ def get_vehicles_split():
         # 先尝试直接按 track_id / vehicle_id 归属（行为引擎的违规带此字段）
         _unmatched = []
         def _extract_tid(v):
-            """从违规对象里挖出 track_id（2026-10-03 由 DSH 重写）
+            """从违规对象里挖出 track_id
 
             踩坑记录：ID 可能藏在多处，实测 wrong_way 的 ID 在
               evidence.wrong_way_details[0].vehicle_id
@@ -710,7 +710,7 @@ def get_vehicles_split():
             except (TypeError, ValueError):
                 pass
 
-        # ★★2026-10-10 由 DSH 记录一次"做了又按用户口径改回"的取舍：
+        # 记录一次"做了又按用户口径改回"的取舍：
         #   用户反馈"违规告警栏没有反应"，我先做成"车辆驶出画面后仍保留告警卡片
         #   （stale=True，前端标「已离开画面」）"。用户随后明确口径：
         #     **"其实汽车离开画面后就不用显示了（之前是完全不显示，所以问题很大），
@@ -731,7 +731,7 @@ def get_vehicles_split():
                 # ★2026-10-10：跨圈重复抑制命中的"重复出现"（只展示、不存证、不计费）
                 "repeat": bool(v.get("repeat")),
             }
-            # 2026-10-03 由 DSH 修正：提取到的 ID 必须**仍在当前追踪集合里**。
+            # 提取到的 ID 必须**仍在当前追踪集合里**。
             # 实测 wrong_way 的 evidence 里写着 vehicle_id=3，但当时追踪只有
             # ID1/ID2 —— ID3 是已消失车辆的旧 ID，直接采纳会指向不存在的车
             # （前端右栏因此永远匹配不上）。失效则退化为几何匹配。
@@ -746,7 +746,7 @@ def get_vehicles_split():
                 _unmatched.append((v, entry))
 
         # 规则引擎的违规**不带 track_id**（只有 location/evidence），
-        # 用空间匹配归属到追踪车辆（2026-10-03 由 DSH 修复）：
+        # 用空间匹配归属到追踪车辆：
         #   ① evidence/location 里的 bbox 与车辆框做 IoU
         #   ② location 是点 -> 判断落在哪个车辆框内
         #   ③ 退化：全场仅一辆车时直接归属
@@ -780,7 +780,7 @@ def get_vehicles_split():
                 return best if best_iou >= 0.2 else None
 
             def _by_point(pt):
-                """按 location 判断归属（2026-10-03 由 DSH 扩展）
+                """按 location 判断归属
 
                 兼容两种 location 结构：
                   ① {'x': .., 'y': ..}
@@ -824,7 +824,7 @@ def get_vehicles_split():
                                 break
                 if tid is None:
                     tid = _by_point(v.get("location"))
-                # 不再"全场仅一辆车就硬归给它"（2026-10-03 由 DSH 修正）：
+                # 不再"全场仅一辆车就硬归给它"：
                 # 无几何依据的归属会造成"违规挂到无关车辆"（实测红灯违规
                 # 被挂到画面中央卡车）。宁可留空，由前端显示为未归属告警。
                 if tid is not None:
@@ -834,7 +834,7 @@ def get_vehicles_split():
 
         clean, violators = [], []
         # 速度标定器（视频测速：像素位移 -> km/h）
-        # 2026-10-03 由 DSH 新增：把 tracker 的"像素/秒"换算成"km/h"，
+        # 把 tracker 的"像素/秒"换算成"km/h"，
         # 并标注可信度（calibrated / assumed），供超速判定与人工复核参考。
         try:
             from speed_calibration import SpeedCalibrator, speed_from_history
@@ -847,7 +847,7 @@ def get_vehicles_split():
             calib = SpeedCalibrator(scene, frame_width=_w, frame_height=_h)
             _speed_info = calib.info()
         except Exception as _calib_err:
-            # ★2026-11-07 由 WorkBuddy 修正（静默失败 -> 可见）：
+            # 修正（静默失败 -> 可见）：
             #   原来这里是裸 `except Exception:`，**不留任何日志**。
             #   实测后果：/vehicles 的 speed_calibration 变成 {}、
             #   所有车辆都没有 speed_kmh —— 现场表现为「测速永远没有数据」，
@@ -891,7 +891,7 @@ def get_vehicles_split():
                     item["speed_kmh"] = est.get("kmh")
                     item["speed_method"] = est.get("method")
                     item["speed_confidence"] = est.get("confidence")
-                    # 补充测速细节（2026-10-03 由 DSH 新增）
+                    # 补充测速细节
                     # measurement_quality: ok / sparse / broken —— 采样质量
                     # kmh_raw: 未做帧率补偿的原始值（便于复核与对比）
                     item["speed_quality"] = est.get("measurement_quality")
@@ -1510,7 +1510,7 @@ def carla_next_scene(request: CarlaSceneRequest):
                 "success": True,
                 "scene": "violation",
                 "violator_actor_id": actor_id,
-                # ★2026-11-07 由 WorkBuddy 新增：把违规车的真实世界证据返回，
+                # 把违规车的真实世界证据返回，
                 #   便于外部脚本核对「它是否真的朝受控红灯开过停止线」。
                 "violator": src.get_violator_state(),
                 "message": "已生成一辆闯红灯车辆",
@@ -1528,7 +1528,7 @@ def carla_actors():
         return JSONResponse(content={"success": False, "actors": [], "message": "CARLA 未连接"})
     actors = src.get_actors_state()
     lights = src.get_traffic_lights()
-    # ★2026-11-07 由 WorkBuddy 新增：违规车会话 + 受控红灯进口（取证用）
+    # 违规车会话 + 受控红灯进口（取证用）
     violator = {}
     approach = {}
     try:
@@ -1554,7 +1554,7 @@ def carla_actors():
 
 
 # ============================================================
-# M07: 交通事件系统路由（GPT §10 + §15.1）
+# M07: 交通事件系统路由
 # 共 6 个路由，覆盖事件列表/详情/视频/关键帧/人工复核/活跃事件
 # ============================================================
 

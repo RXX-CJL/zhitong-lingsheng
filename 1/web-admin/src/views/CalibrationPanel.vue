@@ -1,5 +1,5 @@
 <!--
-  测速标定 + 信号灯 ROI 参数面板（2026-10-06 由 DSH 新建）
+  测速标定 + 信号灯 ROI 参数面板
 
   ## 为什么要有这个面板（用户目标：闯红灯识别在管理端落地）
   · 后端 2026-10-06 已做到"车道级（受控方向）灯态"：只统计人工标注
@@ -36,7 +36,7 @@
     :close-on-click-modal="false"
     @update:model-value="$emit('update:modelValue', $event)"
   >
-    <!-- ★★2026-10-09 由 DSH 新增：**源不一致红警告 + 禁止保存**（设计单 §12.5 修法 2）
+    <!-- **源不一致红警告 + 禁止保存**（设计单 修法 2）
          为什么必须在面板内部再拦一道：这一面板的操作全部以"画面上看到的东西"为准，
          一旦画面对应的源与保存目标的源不是同一个，用户做的所有标定都是废的
          （实测就发生过：在旧 B 站视频的首帧上画 ROI，存到了那个旧视频里）。 -->
@@ -311,7 +311,7 @@ import api from '@/api'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
-  // ★2026-10-09 由 DSH 修正：`source` 的语义明确为**后端正在运行的源**
+  // `source` 的语义明确为**后端正在运行的源**
   //   （由 LiveMonitor 的 calSrc 传入：runningSource 优先，其次才是输入框）。
   //   面板的画面预览、读取配置、保存、参数校验**全部**用这一个值 —— 保证
   //   "看到的画面"与"存到哪里"永远一致（这正是上一轮 bug 的核心）。
@@ -392,13 +392,13 @@ const solvableClass = computed(() => {
   return 'bad'
 })
 
-/** 地平线的**可读**表达（2026-10-06 由 DSH 新增）
+/** 地平线的**可读**表达
  *
  * 几何事实：horizon_y = H/2 + f·tan(pitch)。俯角较大时 tan 为负，
  * 结果会是**负数** —— 那不是错误，而是"地平线在画面上方之外"。
  * 演示机位实测：H=576、fov=90、pitch=-23.445 -> 288 - 231 = -10.5。
  * 直接显示 -10.5 会让人以为参数填错了，所以翻译成人话。
- */
+  */
 const horizonText = computed(() => {
   const v = pv.value?.horizon_y
   if (v === null || v === undefined) return '—'
@@ -554,7 +554,7 @@ function buildConfig() {
 }
 
 async function save() {
-  // ★2026-10-09 由 DSH 新增：**保存闸门**（设计单 §12.5 修法 2）。
+  // **保存闸门**（设计单 .5 修法 2）。
   // 用户已定口径：不一致时红警告 + 禁止保存，另有"我确认要标这个源"的显式勾选可越过。
   // 这里做二次拦截（按钮已 disabled，但回车/程序化触发也要挡住）—— 本项目教训：
   // 只在 UI 层拦一道，换个入口就绕过去了。
@@ -623,7 +623,7 @@ watch(() => props.modelValue, (v) => {
     pv.value = null; previewErr.value = ''; forceSave.value = false; load()
   }
 })
-// ★2026-10-09 由 DSH 新增：**源在打开期间变了就重新载入**。
+// **源在打开期间变了就重新载入**。
 // 场景：用户开着面板，同时在顶栏点了「开始」切换到另一个视频 ——
 // 此时面板画面/参数必须跟着换，否则又变成"看着 A、标着 B"。
 watch(() => props.source, (v, ov) => {
@@ -637,7 +637,7 @@ defineExpose({ applyConfig, buildConfig })
 </script>
 
 <style scoped>
-/* ★2026-10-09 由 DSH 新增：源状态提示条（不一致时必须一眼看到，默认禁止保存） */
+/* 源状态提示条（不一致时必须一眼看到，默认禁止保存） */
 .cal-alert {
   font-size: 12px; line-height: 1.75; border-radius: 6px;
   padding: 7px 10px; margin-bottom: 8px; border: 1px solid transparent;

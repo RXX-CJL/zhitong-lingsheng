@@ -155,7 +155,7 @@ def create_system_statistics_table(cursor):
 
 
 def create_traffic_events_table(cursor):
-    """创建 traffic_events 表（如果不存在）— GPT §10 证据链持久化（M07）"""
+    """创建 traffic_events 表（如果不存在）— 证据链持久化（M07）"""
     if table_exists(cursor, "traffic_events"):
         return False
     cursor.execute("""

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 
 def _point_in_polygon_local(px: float, py: float, polygon) -> bool:
-    """射线法判断点是否在多边形内（2026-10-03 由 DSH 新增）
+    """射线法判断点是否在多边形内
 
     为什么在本文件里重复实现：violation_rules 反向依赖 behavior_engine，
     从本文件导入 ViolationRuleEngine 会形成循环依赖。此处保持自包含。
@@ -63,14 +63,14 @@ class BehaviorEngine:
     def __init__(self, config: Optional[Dict] = None):
         self.config = config or {}
         # 当前场景标注（含速度标定参数），由 analyze_all 注入；
-        # 默认空字典，避免未调用 analyze_all 时属性缺失（2026-10-03 由 DSH 新增）
+        # 默认空字典，避免未调用 analyze_all 时属性缺失
         self._scene = {}
         self.default_config = {
             'speed_limit': 60,
             'pixel_per_meter': 10,
             'stop_line_y': 400,
             'red_light_duration_threshold': 0.5,
-            'park_duration_threshold': 5,      # 秒（2026-10-04 由 DSH 改：300 -> 5，用户口径）
+            'park_duration_threshold': 5,      # 秒
             'lane_width': 200,
             'confidence_threshold': 0.6,
             'min_trajectory_length': 5,
@@ -78,7 +78,7 @@ class BehaviorEngine:
             'stationary_threshold': 1.5,
             'overlap_threshold': 0.1,
             'direction_consistency_threshold': 0.7,
-            # ---- 2026-11-08 由 DSH/api.3 新增（补齐 illegal_turn / pedestrian_crossing）
+            # ---- 新增（补齐 illegal_turn / pedestrian_crossing）
             'turn_angle_threshold': 150.0,        # 度：车头方向突变超过此值视为掉头特征
             'ped_slowdown_ratio': 0.85,           # 末段/首段速度比 < 此值 = 确实在减速
             'ped_conflict_distance_ratio': 0.25,  # 人车中心距 < 画面宽×此值 = 确实相遇
@@ -161,7 +161,7 @@ class BehaviorEngine:
         }
 
     # ------------------------------------------------------------------
-    # ★方向感知灯态（2026-11-07 由 WorkBuddy 新增）
+    # 方向感知灯态
     #
     # 为什么需要：一个路口画面里同时有 8~15 盏灯。把**一个**进口的灯态
     # 当成全场灯态，就会把对向车流（自己的进口是绿灯、合法通过）判成闯红灯。
@@ -264,7 +264,7 @@ class BehaviorEngine:
         history = vehicle.get('history', [])
         track_id = vehicle.get('id', vehicle.get('track_id', 0))
 
-        # ★2026-10-06 由 DSH 新增：**静止/微动不判逆行**。
+        # **静止/微动不判逆行**。
         # 实测（演示视频）：停在停止线前等红灯的奥迪被每循环误报 1 次逆行。
         # ⚠ 必须用**最近几个采样**判断"现在是否在动"：用整段 history 的净位移
         #   是错的 —— 那辆车十几秒前开过 20 米然后再停下，净位移依然很大。
@@ -303,7 +303,7 @@ class BehaviorEngine:
 
         is_wrong_direction = road_direction and direction in wrong_direction_map.get(road_direction, [])
 
-        # ★2026-10-06 由 DSH 修正：这条"x_std 启发式"只在**道路横向穿过画面**时才有意义
+        # 这条"x_std 启发式"只在**道路横向穿过画面**时才有意义
         #   （road_direction 为 left/right/east/west：车在画面一侧、横向压向对向车道）。
         #   本演示机位是**纵深方向**（车朝画面里驶离），车辆因透视自然向左漂移
         #   （实测 x 从 1550 -> 1306，x_std≈80px < 5%*1920=96px 于是通过筛选）
@@ -313,7 +313,7 @@ class BehaviorEngine:
         if not is_wrong_direction and _lateral_road and len(history) >= 5:
             features = self._extract_trajectory_features(history)
             x_std = features.get('x_std', 0)
-            # 2026-10-06 由 DSH 修正：原来**硬编码 1280**，而本项目画面是 1920。
+            # 原来**硬编码 1280**，而本项目画面是 1920。
             # 实测后果（演示视频 1920x1080）：正常行驶的蓝色轿车被判"逆行"
             # （confidence 0.90、落库 id=2406），因为 0.7*1280=896 远小于车中心
             # x≈1200；用真实画面宽 1920 时阈值为 1344，该误报自然消失。
@@ -382,7 +382,7 @@ class BehaviorEngine:
         features = self._extract_trajectory_features(history)
         avg_speed = features.get('avg_speed', 0)
         total_time = features.get('total_time', 0)
-        # ---- 违停判定（2026-10-04 由 DSH 重写，用户明确要求）--------------
+        # ---- 违停判定--------------
         # 用户口径：「在不可停车区域内，速度约 0 且持续 >5 秒 -> 判违停」
         #
         # 原实现的**严重问题**：
@@ -402,7 +402,7 @@ class BehaviorEngine:
             in_no_parking_zone = False
             center = vehicle.get('center', (0, 0))
             for zone in no_parking_zones or []:
-                # 兼容两种禁停区格式（2026-10-03 由 DSH 修复）：
+                # 兼容两种禁停区格式：
                 #   ① {'x1','y1','x2','y2'}
                 #   ② 多边形顶点 [[x,y],...]（人工标注格式，见 /api/scene）
                 if isinstance(zone, dict):
@@ -471,7 +471,7 @@ class BehaviorEngine:
         max_speed = features.get('max_speed', speed)
         real_speed_pixels = max(avg_speed, max_speed)
 
-        # 测速换算（2026-10-03 由 DSH 重写）
+        # 测速换算
         # 原实现：real_speed_kmh = px * 3.6 / pixel_per_meter，
         #   而 pixel_per_meter 来自 _get_config 默认值 10，**与场景标注标定无关**
         #   -> 无论怎么标定，超速判定都用同一个魔数，标定形同虚设。
@@ -502,7 +502,7 @@ class BehaviorEngine:
             # 兜底：仍用旧公式，但标记为未标定
             real_speed_kmh = real_speed_pixels * 3.6 / max(1.0, self._get_config('pixel_per_meter', 10))
 
-        # 置信度门禁（2026-10-03 由 DSH 新增）
+        # 置信度门禁
         # 无标定时 ppm 误差可达 ±50%，据此判定"超速"不可靠，也违背本项目
         # "AI 不作仲裁者"的红线。故 allow_uncalibrated_speeding 默认 False：
         # 未标定 -> 只记录证据、不判违规（前端仍能看到估算速度，但不告警）。
@@ -566,7 +566,7 @@ class BehaviorEngine:
         overlap_count = 0
         overlap_details = []
         for lane in lane_lines or []:
-            # 兼容两种车道线格式（2026-10-03 由 DSH 修复）：
+            # 兼容两种车道线格式：
             #   ① 检测类格式：{'bbox': [x1,y1,x2,y2], 'class_name': ...}
             #   ② 人工标注格式：[[x1,y1],[x2,y2]]  （线段两端点，见 /api/scene）
             # 原实现只支持 ①，人工标注的 ②（list）会抛
@@ -648,7 +648,7 @@ class BehaviorEngine:
         below_stop_line = any(c[1] > stop_line_y for c in centers)
         above_stop_line = any(c[1] < stop_line_y for c in centers)
 
-        # ★2026-10-06 由 DSH 修正：**越线必须发生在"最近几个采样内"**。
+        # **越线必须发生在"最近几个采样内"**。
         # 原判据只看"历史窗口里是否同时存在线前/线后的点"，而 tracker 的历史
         # 长达十几秒 -> 车辆**绿灯时合法通过**后，等灯变黄仍会被判"抢黄灯"
         # （演示视频实测：奥迪 t=15.10s 绿灯越线，t≈20s 黄灯亮起时被误报）。
@@ -696,7 +696,7 @@ class BehaviorEngine:
         )
 
     # ==================================================================
-    # ★违规掉头（2026-11-08 由 DSH/api.3 新增，补齐空壳行为）
+    # 违规掉头
     #
     # 交规依据：
     #   ① 《中华人民共和国道路交通安全法实施条例》第四十九条：
@@ -935,7 +935,7 @@ class BehaviorEngine:
         )
 
     # ==================================================================
-    # ★未礼让行人（2026-11-08 由 DSH/api.3 新增，补齐空壳行为）
+    # 未礼让行人
     #
     # 交规依据：
     #   《中华人民共和国道路交通安全法》第四十七条：
@@ -1124,7 +1124,7 @@ class BehaviorEngine:
         results = []
 
         scene_config = scene_config or {}
-        # 供 analyze_speeding 读取标定参数（2026-10-03 由 DSH 新增）
+        # 供 analyze_speeding 读取标定参数
         # analyze_speeding 的签名不含 scene_config，用实例属性传递。
         self._scene = scene_config
 
@@ -1171,7 +1171,7 @@ class BehaviorEngine:
         if running_yellow_result.is_violation:
             results.append(running_yellow_result)
 
-        # ---- 2026-11-08 由 DSH/api.3 新增：两类空壳行为接入调用链 --------
+        # ---- 新增：两类空壳行为接入调用链 --------
         illegal_turn_result = self.analyze_illegal_turn(
             vehicle,
             scene_config.get('intersection_zones', []),
@@ -1188,7 +1188,7 @@ class BehaviorEngine:
         if pedestrian_crossing_result.is_violation:
             results.append(pedestrian_crossing_result)
 
-        # 统一注入 vehicle_id（2026-10-03 由 DSH 新增）
+        # 统一注入 vehicle_id
         # 背景：BehaviorResult 本来就有 vehicle_id 字段，但各 analyze_* 方法
         # 从未填充它 -> 行为引擎产出的违规在实时链路上**没有车辆归属**
         # （实测 speeding / illegal_parking 全部落入"未归属"，前端右栏恒空）。
@@ -1263,7 +1263,7 @@ def analyze_behavior(vehicle: Dict, scene_config: Optional[Dict] = None,
                 'behaviors': [result] if result.is_violation else [],
                 'message': f'分析完成，检测到 {len([result] if result.is_violation else [])} 个违规行为'
             }
-        # ---- 2026-11-08 由 DSH/api.3 新增：两个空壳行为的单类型入口 ----
+        # ---- 新增：两个空壳行为的单类型入口 ----
         elif behavior_type == 'illegal_turn':
             result = engine.analyze_illegal_turn(
                 vehicle,

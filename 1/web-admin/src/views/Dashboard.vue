@@ -1,6 +1,6 @@
 <template>
   <div class="dashboard">
-    <!-- 页面头部（2026-11-08 由 DSH 新增：标题 + 副标题 + 刷新，建立版面层次） -->
+    <!-- 页面头部 -->
     <div class="page-header">
       <div class="page-header__main">
         <span class="dashboard-kicker">运行工作台 <i></i> 城市道路态势</span>
@@ -19,7 +19,7 @@
       </div>
     </div>
 
-    <!-- 统计卡片（2026-10-03 由 DSH 重构：主次分明 + 横向布局，消除"6 个相同方块"的默认感） -->
+    <!-- 统计卡片 -->
     <el-row :gutter="16" class="stat-row">
       <!-- 主卡：总违规数（占 2 列，视觉权重最高） -->
       <el-col :xs="24" :sm="24" :md="8" :lg="9">
@@ -98,7 +98,7 @@
         </div>
       </el-col>
     </el-row>
-    <!-- 旧版 KPI 卡片已由上方结构替代（2026-10-03 由 DSH 重构） -->
+    <!-- 旧版 KPI 卡片已由上方结构替代 -->
     <section class="command-brief" aria-label="当前处置重点">
       <div class="command-brief__lead">
         <strong>{{ statsAvailable === null ? '正在读取待审核记录' : statsAvailable ? (stats.pending > 0 ? '待审核记录需要关注' : '当前没有待审核记录') : '暂时无法读取审核统计' }}</strong>
@@ -156,7 +156,7 @@
       </el-col>
     </el-row>
 
-    <!-- 图表区域（2026-10-23 由 DSH 改造）
+    <!-- 图表区域
          类型分布：环形 -> 横向排序条形（7 分类塞进 400x250 的环形是几何必然重叠，调参救不回来）
          状态分布：替换原「设备违规排行 TOP10」空壳卡（后端从未提供该字段） -->
     <el-row :gutter="20" class="chart-row">

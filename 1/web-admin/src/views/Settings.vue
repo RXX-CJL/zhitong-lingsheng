@@ -9,7 +9,7 @@
         <!-- AI模型配置 -->
         <el-tab-pane label="AI模型配置" name="ai">
           <div class="tab-content">
-            <!-- ★★2026-10-06 由 DSH 改写：这一栏原来是**纯装饰**。
+            <!-- 这一栏原来是**纯装饰**。
                  用户原话："我发现系统设置里面有启动AI审核和启动兜底模型的开关，
                  是我想象的那个关了就不收费了吗？"
                  核实结论（代码级）：
@@ -488,13 +488,13 @@ const handlePluginSwitch = async (row, val) => {
   }
 }
 
-// ★2026-10-06 由 DSH 删除：原 aiConfig（默认模型 / 检测阈值 / 超时 / 启用AI审核 /
+// 删除：原 aiConfig（默认模型 / 检测阈值 / 超时 / 启用AI审核 /
 // 启用兜底模型 / 重试次数）是**纯装饰** —— 没有对应后端字段，saveAiConfig() 只弹提示。
 // 留着它会让后来者以为这些设置真的生效。已由下面的 rt（真运行时设置）+ 模板里的
 // "未实现项"说明取代。
 
 /**
- * ★运行时设置（2026-10-06 由 DSH 新增）—— 这些是**真的接后端**的开关。
+ * 运行时设置—— 这些是**真的接后端**的开关。
  *
  * 背景：本页原来的 aiConfig（默认模型/阈值/超时/启用AI审核/启用兜底模型/重试次数）
  * 是**纯装饰**：saveAiConfig() 只弹一句"保存成功"，没有任何 API 调用，
@@ -690,10 +690,10 @@ onMounted(() => {
   loadApiKeys()
   loadSceneModes()
   loadPlugins()
-  loadRuntimeSettings()      // ★2026-10-06 由 DSH 新增：读出后端真实的云端开关值
+  loadRuntimeSettings()      // 读出后端真实的云端开关值
 })
 
-// ★2026-10-06 由 DSH 删除 saveAiConfig()：这是**假存根**（只弹提示、不调接口）。
+// 删除 saveAiConfig()：这是**假存根**（只弹提示、不调接口）。
 // 用户正是被它误导："启动AI审核 / 启动兜底模型 …关了就不收费了吗？"
 // —— 当时关了照收。真开关见 loadRuntimeSettings / pushRuntimeSetting。
 
@@ -839,7 +839,7 @@ const formatTime = (time) => {
 .settings-page { padding: 20px; }
 .tab-content { padding: 20px 0; }
 
-/* ---------- AI 运行时设置栏（2026-10-06 由 DSH 新增） ---------- */
+/* ---------- AI 运行时设置栏 ---------- */
 .alert-body { font-size: 12px; line-height: 1.7; }
 .field-note {
   margin: -8px 0 18px 180px;

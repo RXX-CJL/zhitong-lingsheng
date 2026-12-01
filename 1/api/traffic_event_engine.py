@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-交通事件引擎 + 事件状态机（GPT §6-7）
+交通事件引擎 + 事件状态机
 
 基于规则/状态机/轨迹/信号灯发现疑似交通事件，并为事件设计 8 状态生命周期。
 
 核心设计：
-- EventState 枚举 8 状态（GPT §7）
-- TrafficEvent 数据类（GPT §10 证据字段）
+- EventState 枚举 8 状态
+- TrafficEvent 数据类
 - TrafficEventEngine 事件引擎（不直接调用云端 AI，只生成提交请求 dict）
 
-状态转换规则（严格按 GPT §7）：
+状态转换规则：
     DETECTING → TRIGGERED（规则满足触发条件）
     TRIGGERED → RECORDING（开始录制事件视频）
     RECORDING → PENDING_AI（录制完成提交云端）
@@ -44,7 +44,7 @@ def wall_time_to_datetime(wall_time):
 
 
 # ==========================================================================
-# EventState 枚举（GPT §7 的 8 状态）
+# EventState 枚举
 # ==========================================================================
 
 class EventState(Enum):
@@ -59,7 +59,7 @@ class EventState(Enum):
     MANUAL_REVIEW = "manual_review"  # 需人工复核
 
 
-# 合法的状态转换映射（严格按 GPT §7）
+# 合法的状态转换映射
 VALID_TRANSITIONS: Dict[EventState, List[EventState]] = {
     EventState.DETECTING: [EventState.TRIGGERED],
     EventState.TRIGGERED: [EventState.RECORDING, EventState.REJECTED],  # 允许直接排除（误触）
@@ -77,14 +77,14 @@ TERMINAL_STATES = {EventState.CONFIRMED, EventState.REJECTED}
 
 
 # ==========================================================================
-# TrafficEvent 数据类（GPT §10 证据字段）
+# TrafficEvent 数据类
 # ==========================================================================
 
 @dataclass
 class TrafficEvent:
     """交通事件对象 — 拥有完整生命周期
 
-    字段对应 GPT §10 的证据链要求，比 ai_trace v3（单帧AI判断）更丰富。
+    字段对应 的证据链要求，比 ai_trace v3（单帧AI判断）更丰富。
     """
     # 基础标识
     event_id: str                     # 唯一 ID（uuid 或 timestamp+track_id）
@@ -94,7 +94,7 @@ class TrafficEvent:
 
     # 时间信息
     trigger_time: float = 0.0          # 触发时间戳
-    # ★★2026-10-10 由 DSH 新增：**墙钟时间**（秒，time.time()），与 trigger_time 分开。
+    # **墙钟时间**（秒，time.time()），与 trigger_time 分开。
     #
     # 为什么必须分开：
     #   `trigger_time` 现在装的是**视频时间**（回放本地视频时由 realtime_detector._now()
@@ -201,7 +201,7 @@ class TrafficEventEngine:
             cooldown_sec: 同车同类型事件冷却秒数（默认 60s）
             clock: **可注入时钟**（返回秒数的无参可调用对象）。
 
-                ★2026-10-06 由 DSH 新增。默认 None = 用墙钟 `time.time()`，
+                默认 None = 用墙钟 `time.time()`，
                 **接真实摄像头时行为完全不变**。
 
                 为什么要注入：**回放本地视频时，墙钟与视频时间不是一回事**。
@@ -224,7 +224,7 @@ class TrafficEventEngine:
         # 冷却记录：(track_id, event_type) → cooldown_until 时间戳
         self._cooldowns: Dict[tuple, float] = {}
         self._lock = threading.Lock()
-        # ★2026-11-07 由 WorkBuddy 新增：**落库失败的可观测计数**。
+        # **落库失败的可观测计数**。
         #   背景（任务二要求核对的一点）：`_persist_event()` 失败时会
         #   `except` 兜住并只打一条 warning，返回 False；而两个调用点
         #   （`_trigger_event` / `_update_event_state`）都**忽略返回值** ->
@@ -317,7 +317,7 @@ class TrafficEventEngine:
         # speed/direction 在上游可能是字符串（如 '85.6 km/h'），若原样传给下游的
         # f"{speed:.1f}" 会抛 ValueError: Unknown format code 'f' for object of type 'str'，
         # 导致事件级 AI 仲裁整体失效（事件长期停留在 pending_ai）。
-        # 此处统一强制为数值类型（2026-10-02 由 DSH 修复）。
+        # 此处统一强制为数值类型。
         def _num(val, default=0.0):
             if isinstance(val, (int, float)):
                 return float(val)
@@ -392,7 +392,7 @@ class TrafficEventEngine:
             self._events[event.event_id] = event
             self._cooldowns[(track_id, event_type)] = event.cooldown_until
 
-        # 创建即落库（2026-10-03 由 DSH 新增）
+        # 创建即落库
         # 初始状态 TRIGGERED 不经 _update_event_state，需在此显式插入，
         # 否则事件在库里不存在，后续证据链落库会找不到行。
         self._persist_event(event)
@@ -402,7 +402,7 @@ class TrafficEventEngine:
         return event
 
     # ------------------------------------------------------------------
-    # 事件持久化（2026-10-03 由 DSH 新增）
+    # 事件持久化
     # ⚠ 背景：本引擎原为**纯内存**实现，事件从不写入 traffic_events 表。
     # 实测证据：状态接口显示内存有 42 个事件，而数据库最新 created_at 停留在
     # 2026-10-02 19:13:29（541 行 created_at 全在同一秒 = 迁移脚本批量导入）。
@@ -431,7 +431,7 @@ class TrafficEventEngine:
 
             # trigger_time: dataclass 用 float 时间戳，DB 用 DateTime
             #
-            # ★★2026-10-10 由 DSH 修正：**落库必须用墙钟（wall_time），不能用 trigger_time**。
+            # **落库必须用墙钟（wall_time），不能用 trigger_time**。
             #   trigger_time 是**视频时间**（用于在帧缓存里定位关键帧），不是 Unix 时间戳：
             #     · 用它当时间戳 -> 事件表出现 1970-01-01 08:00:10 这种行（本轮实测）；
             #     · 它为负时 fromtimestamp 抛 OSError -> 被 except 兜成 datetime.now()
@@ -536,7 +536,7 @@ class TrafficEventEngine:
         return [{'x': cx, 'y': cy, 'timestamp': time.time()}]
 
     def reject(self, event_id: str, reason: str = ""):
-        """直接排除事件（2026-10-03 由 DSH 新增）
+        """直接排除事件
 
         用途：本地就能判定"无法验证"的事件（例如**未标定的超速** —— 云端视觉
         模型无法从图像测速，送审必然被判 rejected 且白烧 token）。
@@ -586,7 +586,7 @@ class TrafficEventEngine:
         logger.info(f"[TrafficEventEngine] 事件 {event.event_id} 状态变更: "
                     f"{old_state.value} → {new_state.value} reason={reason}")
 
-        # 状态变化 -> 同步落库（2026-10-03 由 DSH 新增）
+        # 状态变化 -> 同步落库
         # 这是所有状态流转的唯一收口点，在此 upsert 可保证库里状态与内存一致。
         self._persist_event(event)
 
@@ -724,7 +724,7 @@ class TrafficEventEngine:
     def mark_manual_review(self, event_id: str, reason: str = "") -> None:
         """把事件转入"待人工复核" — PENDING_AI → MANUAL_REVIEW
 
-        ★2026-10-06 由 DSH 新增，配合运行时开关 `cloud_review`（用户决策 C：
+        新增，配合运行时开关 `cloud_review`（用户决策 C：
         关掉云端复核后转人工复核队列）。
 
         为什么不直接复用 apply_ai_result：

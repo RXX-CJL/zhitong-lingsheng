@@ -120,9 +120,9 @@ async def submit_violation(
         cloud_validated = False
         cloud_result = None
         yolo_detection_result = None
-        deepseek_result_text = None  # 新增：保存 DeepSeek 审核报告
+        deepseek_result_text = None  # 保存 DeepSeek 审核报告
         final_confidence = violation.confidence
-        needs_human_review = False   # 新增：标记是否需要人工审核
+        needs_human_review = False   # 标记是否需要人工审核
         additional_info = violation.additional_info if violation.additional_info else {}
 
         if image_path and RECOGNIZER_AVAILABLE:
@@ -630,7 +630,7 @@ async def upload_violation_multipart(
         filepath = os.path.join(UPLOAD_DIR, filename)
         
         # 保存文件
-        # ★★2026-10-06 由 DSH 重写（真 bug）：
+        # 重写（真 bug）：
         #   原实现是 `content = await file.read()` **整个读进内存**，**然后**才判大小，
         #   而且此刻文件已 open 在磁盘上 -> 超大文件会：
         #     ① 先吃掉与文件等大的内存（1 GB 视频 = 1 GB RAM）；
@@ -694,7 +694,7 @@ async def upload_violation_multipart(
         final_confidence = 0.5
         ai_trace = None
         ai_error = None
-        # ★2026-10-06 由 DSH 修复（真 bug）：`result` 原来**只**在"图片 + run_ai"
+        # 修复（真 bug）：`result` 原来**只**在"图片 + run_ai"
         #   分支里被赋值，而下面 L801 无条件读 `result.get(...)` -> 视频上传或
         #   run_ai=false 时抛 UnboundLocalError("cannot access local variable
         #   'result'")，被外层 except 兜成 UPLOAD_ERROR。
@@ -805,7 +805,7 @@ async def upload_violation_multipart(
             additional_info['ai_trace'] = ai_trace
         
         # 保存 DeepSeek 审核结果和人工审核标记
-        # ★2026-10-06 由 DSH 加 `result` 判空：视频分支 / run_ai=false 时 result 为 None
+        # 加 `result` 判空：视频分支 / run_ai=false 时 result 为 None
         if isinstance(result, dict) and result.get('deepseek_result') \
                 and result['deepseek_result'].get('success'):
             additional_info['deepseek_audit'] = result['deepseek_result']['result_text']

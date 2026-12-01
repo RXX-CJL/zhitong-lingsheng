@@ -32,7 +32,7 @@ except ImportError:
 
 yolo_models = {}
 paddleocr_detector = None
-# ★2026-10-06 由 DSH 新增：多模型检测**实际生效**的序列（默认 5 个，
+# 多模型检测**实际生效**的序列（默认 5 个，
 # 可被环境变量 YOLO_MODEL_SEQUENCE 裁剪）。multi_model_detect 每次调用刷新它，
 # /api/realtime/status 把它暴露出去 —— 让"到底跑了哪几个模型"可观测，
 # 不再需要靠翻日志猜（`cmd /k` 新窗口的 stdout 并不落在日志文件里）。
@@ -568,7 +568,7 @@ TRAFFIC_CLASSES = {
     11: 'stop sign'
 }
 
-# ★★2026-10-09 由 DSH 新增：**交通检测类白名单**（唯一权威版本）
+# **交通检测类白名单**（唯一权威版本）
 #
 # 起因（用户原话）："画面中甚至还识别了路旁的盆栽"。
 # 根因（设计单 §12.6 问题 2）：COCO 有 80 类，`CLASS_CN_MAP` 里有 107 个类名，
@@ -670,7 +670,7 @@ def detect_with_yolo(image_input, model_key='yolov8n', conf_threshold=0.25):
                 'model_key': model_key
             }
         
-        # 推理分辨率（2026-10-03 由 DSH 修复）
+        # 推理分辨率
         # 原实现未指定 imgsz，Ultralytics 默认 640 -> 960x432 的输入被缩到 288x640，
         # 导致远处小目标（红绿灯、车牌、头盔）直接消失：
         #   实测同一模型，traffic light 检出数 imgsz=640 -> 1~3，imgsz=1920 -> 2~5，
@@ -990,7 +990,7 @@ def multi_model_detect(image_input, conf_threshold=0.25, source_type=None):
         model_sequence = [(k, name) for k, name in model_sequence if k != 'traffic_light']
 
 
-    # ★2026-10-06 由 DSH 新增：把**实际生效的序列**记为模块级状态，
+    # 把**实际生效的序列**记为模块级状态，
     # 供 /api/realtime/status 暴露（配置必须可观测，不能靠猜日志）。
     # 起因：核对"helmet/lane 到底在不在跑"时只能翻日志，而 `cmd /k` 新窗口的
     # stdout 不落在日志文件里 -> 无法判定运行中实例的真实配置。
@@ -1201,7 +1201,7 @@ def analyze_with_doubao(image_input, violation_type, context_prompt=""):
         # 设置 API Key
         dashscope.api_key = DASHSCOPE_API_KEY
 
-        # ---- 图片输入归一化（2026-10-02 由 DSH 补充）--------------------
+        # ---- 图片输入归一化--------------------
         # 原实现只处理 3 种输入：data: URI / 文件路径 / base64 字符串，
         # 一旦传入 numpy 数组（BGR）或 PIL.Image 就直接崩在
         #   image_input.startswith(...)  ->  AttributeError:
@@ -1247,7 +1247,7 @@ def analyze_with_doubao(image_input, violation_type, context_prompt=""):
         elif isinstance(image_input, str) and len(image_input) >= 24 and \
                 _re.fullmatch(r'[A-Za-z0-9+/=\r\n]+', image_input):
             # 纯 base64 字符串（无 data: 前缀）——原实现不支持此形态，会误判为
-            # Invalid image input；此处显式识别（2026-10-02 由 DSH 修复）
+            # Invalid image input；此处显式识别
             base64_data = image_input.strip()
             data_url = f"data:image/jpeg;base64,{base64_data}"
         else:
@@ -1303,7 +1303,7 @@ def analyze_with_doubao(image_input, violation_type, context_prompt=""):
         }]
         
         # 调用大模型
-        # 2026-11-01 修正（DSH）：原硬编码 'qwen3-vl-flash' 在本账号返回
+        # 原硬编码 'qwen3-vl-flash' 在本账号返回
         #   404 InvalidParameter: Model not exist
         # 实测该 key 可用的视觉模型是 'qwen3-vl-plus'（能正确读出图中文字）。
         # 改为环境变量可覆盖，换模型不用改代码：DASHSCOPE_VL_MODEL=qwen3-vl-plus

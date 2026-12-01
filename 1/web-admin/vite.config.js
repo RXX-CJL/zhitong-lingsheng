@@ -18,7 +18,7 @@ export default defineConfig({
     // 忽略编辑器/工具写入时产生的临时目录（如 .xxx.vue.1234.abcd.tmpdir）
     // 否则 Vite 的 FSWatcher 会尝试 watch 这些瞬时目录并抛
     //   EBUSY: resource busy or locked, watch '...tmpdir/xxx.tmp'
-    // 导致 dev server 直接退出（本项目已复现两次，2026-10-03 由 DSH 修复）
+    // 导致 dev server 直接退出
     watch: {
       ignored: [
         '**/.*.tmpdir/**',

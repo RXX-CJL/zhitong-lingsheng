@@ -81,7 +81,7 @@ class TestEvidenceChain(unittest.TestCase):
         )
 
     def test_fifteen_fields_exist(self):
-        """测试 EvidenceChain 包含 GPT §10 要求的 15+ 字段"""
+        """测试 EvidenceChain 包含 要求的 15+ 字段"""
         expected = {
             'camera_id', 'timestamp', 'location',
             'vehicle_id', 'vehicle_type', 'plate_number', 'plate_color', 'lane_id',

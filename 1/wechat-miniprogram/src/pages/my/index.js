@@ -16,7 +16,7 @@ Page({
       rejected: 0
     },
     menuItems: [
-      // 2026-10-03 由 DSH 修正：原菜单指向 /pages/my/devices 与 /pages/my/settings，
+      // 原菜单指向 /pages/my/devices 与 /pages/my/settings，
       // 这两个页面**并不存在**（点击会报错）。改为指向真实存在的新页面。
       { id: 'vehicles', title: '车辆绑定', icon: '/assets/icons/device.png', path: '/pages/my/bind' },
       { id: 'notifications', title: '通知中心', icon: '/assets/icons/appeal.png', path: '/pages/notifications/index' },
@@ -38,7 +38,7 @@ Page({
     this.loadBindInfo()
   },
   
-  // 加载绑定车辆数与未读通知数（2026-10-03 由 DSH 新增）
+  // 加载绑定车辆数与未读通知数
   loadBindInfo() {
     app.request('/bind/status').then(data => {
       this.setData({ vehicleCount: ((data && data.my_vehicles) || []).length })

@@ -9,16 +9,16 @@ from logging.handlers import RotatingFileHandler
 
 from routers import violations, wechat, system, statistics, devices, appeals, auth
 from routers import cloud_collab, rtsp_stream, realtime
-from routers import scene  # 场景标注（2026-10-03 由 DSH 新增）
-from routers import wx_miniapp  # 微信小程序（2026-10-03 由 DSH 新增）
-from routers import twin  # 零硬件俯视孪生（2026-11-08 由 DSH 新增）
+from routers import scene  # 场景标注
+from routers import wx_miniapp  # 微信小程序
+from routers import twin  # 零硬件俯视孪生
 from routers import sind_twin  # SinD 真实路口孪生（2026-11-21 新增）
 from routers import mobile_demo  # 手机扫码演示（2026-11-17 新增）
 from database import init_db
 
 # 配置日志系统
 def setup_logging():
-    # ★2026-10-06 由 DSH 改为**绝对路径锚定**（原来写 "output/logs" 是相对 cwd 的）：
+    # 改为**绝对路径锚定**（原来写 "output/logs" 是相对 cwd 的）：
     #   从项目根启动 -> E:\output\1\output\logs\api.log
     #   从 api\ 启动   -> E:\output\1\api\output\logs\api.log
     #   于是"日志在哪"取决于启动方式，用户排查时找错文件（本轮就发生过：
@@ -141,13 +141,13 @@ app.include_router(auth.router)
 app.include_router(cloud_collab.router)
 app.include_router(rtsp_stream.router)
 app.include_router(realtime.router)
-app.include_router(scene.router)   # 场景标注（2026-10-03 由 DSH 新增）
-app.include_router(wx_miniapp.router)  # 微信小程序（2026-10-03 由 DSH 新增）
-app.include_router(twin.router)  # 零硬件俯视孪生（2026-11-08 由 DSH 新增）
+app.include_router(scene.router)   # 场景标注
+app.include_router(wx_miniapp.router)  # 微信小程序
+app.include_router(twin.router)  # 零硬件俯视孪生
 app.include_router(sind_twin.router)  # SinD 真实路口孪生（2026-11-21 新增）
 app.include_router(mobile_demo.router)  # 手机扫码演示（2026-11-17 新增）
 
-# 静态文件服务（2026-10-03 由 DSH 修复：改为路径无关）
+# 静态文件服务
 # 原实现用相对路径 "uploads"，依赖启动时的 cwd；而证据图由
 # Config.UPLOAD_DIR 写入（绝对路径）-> 两者不一致时 /uploads 直接 404，
 # 前端证据抓拍墙拿不到图（实测：2043 张证据图全部无法访问）。
@@ -166,7 +166,7 @@ for _cand in (_uploads_dir,
 os.makedirs(_uploads_dir, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=_uploads_dir), name="uploads")
 
-# M07: 事件视频静态文件服务（GPT §10 证据链访问）
+# M07: 事件视频静态文件服务
 # 事件视频按 {EVENT_VIDEO_DIR}/{YYYYMMDD}/{event_id}.mp4 组织
 try:
     from config import Config
@@ -207,7 +207,7 @@ async def health_check():
         yolo_ok = False
         dashscope_ok = False
     
-    # ★2026-10-06 由 DSH 修正（G12）：原用相对路径 os.path.exists("uploads") /
+    # 修正（G12）：原用相对路径 os.path.exists("uploads") /
     # os.path.exists("zhitong_violations.db")，结果**取决于启动时的 cwd**：
     # 从项目根启动时，前者可能为假、后者命中 0 字节空壳 → 健康检查给出假结论。
     # 现改用 Config 的绝对路径（与 database.py / 静态挂载完全同源）。

@@ -52,7 +52,7 @@ try:
 except Exception:
     pass
 
-# ★2026-10-09 由 DSH 新增：红绿灯类名的**唯一权威名单**。
+# 红绿灯类名的**唯一权威名单**。
 # 历史 bug：检测侧（_collect_traffic_lights）与绘制侧（annotation_renderer
 # 主循环跳过红绿灯的判断）各写了一份手写名单，且两份不一致 —— 绘制侧漏了
 # 裸色名 red/green/yellow 与 COCO 原生带空格写法 "traffic light"，导致红绿灯
@@ -108,7 +108,7 @@ def _yolo_timing():
 
 
 # ---------------------------------------------------------------------------
-# 运行时设置（2026-10-03 由 DSH 新增）
+# 运行时设置
 # 供"直播页控制台"实时调整：检测类型开关 / 置信度门槛 / 冷却期
 # 不重启即可生效；进程内共享，线程安全（dict 的读写在 GIL 下足够安全，
 # 且这些值只做数值判断，无需强一致）
@@ -137,7 +137,7 @@ RUNTIME_SETTINGS = {
     #   ⚠ 只管"逐帧咨询"这条支路（process_frame 里的 consult_cloud_dual）。
     #   事件级复核请用下面的 cloud_review —— 两者是**不同的花钱入口**。
     "cloud_consult": True,
-    # ★云端 AI 复核总开关（2026-10-06 由 DSH 新增，用户明确要求"别再花没必要的钱"）
+    # 云端 AI 复核总开关
     # ----------------------------------------------------------------
     # 背景（实测事实）：每条事件在 _process_event_engine 里**无条件**调用
     #   cloud_collaborator.analyze_event()，它一次会打 2~3 家云 API
@@ -152,7 +152,7 @@ RUNTIME_SETTINGS = {
     # 默认 False —— 云端视觉模型无法从图像测速（实测它自己也这么说），
     # 送审只会白烧 token 并产生 rejected。见 docs/AI_EVENT_REVIEW_AUDIT.md
     "cloud_review_uncalibrated": False,
-    # ★跨圈重复取证抑制窗口（秒，2026-10-10 由 DSH 新增）
+    # 跨圈重复取证抑制窗口
     # ----------------------------------------------------------------
     # 背景（用户反馈"重复的无意义的取证"）：演示视频循环播放，而"闯红灯"的车是
     #   固定那几辆；每回放一圈 tracker 就重新编号，于是**同一辆车、同一位置、
@@ -162,7 +162,7 @@ RUNTIME_SETTINGS = {
     #   设为 0 = 关闭该抑制（恢复"每圈都报"的旧行为）。
     #   用到的是墙钟而不是视频时间 —— 视频时间每圈归零，正是漏洞所在。
     "loop_dedup_sec": float(os.environ.get("LOOP_DEDUP_SEC", "300")),
-    # 标注分级显示（2026-10-04 由 DSH 新增）
+    # 标注分级显示
     #   minimal  画面只画 ID（默认，最清爽）
     #   standard ID + 速度
     #   full     ID + 速度 + 车牌 + 违规类型
@@ -201,7 +201,7 @@ def get_runtime_settings():
     return result
 
 # ---------------------------------------------------------------------------
-# ★★2026-10-10 由 DSH 新增：**运行时设置的持久化**（否则每次重启都会静默重置）
+# **运行时设置的持久化**（否则每次重启都会静默重置）
 #
 # 用户报的现象："两个云端开关有时候会自动打开"。
 # 根因（本轮实测确认，比设计单 §8 的前端连带推送更根本）：
@@ -330,7 +330,7 @@ def update_runtime_settings(patch: dict):
     if "cloud_consult" in patch:
         RUNTIME_SETTINGS["cloud_consult"] = bool(patch["cloud_consult"])
     if "cloud_review" in patch:
-        # ★事件级云端 AI 复核总开关（2026-10-06 由 DSH 新增）
+        # 事件级云端 AI 复核总开关
         RUNTIME_SETTINGS["cloud_review"] = bool(patch["cloud_review"])
     if "display_mode" in patch and str(patch["display_mode"]) in ("minimal", "standard", "full", "off"):
         RUNTIME_SETTINGS["display_mode"] = str(patch["display_mode"])
@@ -352,7 +352,7 @@ def update_runtime_settings(patch: dict):
     return get_runtime_settings()
 from vehicle_tracker import VehicleTracker, VEHICLE_CLASSES
 from multi_frame_validator import MultiFrameValidator, FPSMonitor
-# GPT 升级 M06: 循环缓存 + 事件引擎 + 证据链
+# 升级 M06: 循环缓存 + 事件引擎 + 证据链
 from circular_frame_buffer import CircularFrameBuffer
 from traffic_event_engine import TrafficEventEngine, TrafficEvent, EventState
 
@@ -371,7 +371,7 @@ class RealtimeViolationDetector:
         self.cloud_collaborator = CloudCollaborator()
         self.violation_engine = ViolationRuleEngine()
         self.behavior_engine = BehaviorEngine()
-        self.vehicle_tracker = VehicleTracker(use_bytetrack=True)   # 2026-10-03 由 DSH 启用 ByteTrack（原为 False，降级质心追踪）
+        self.vehicle_tracker = VehicleTracker(use_bytetrack=True)   # 启用 ByteTrack（原为 False，降级质心追踪）
         # ★2026-11-19：行人独立跟踪。
         #   COCO 的 person 本来就在检测结果里（TRAFFIC_CLASS_WHITELIST 允许），
         #   但 vehicle_tracker 的 VEHICLE_CLASSES 只有 5 类车，person 在进
@@ -395,7 +395,7 @@ class RealtimeViolationDetector:
         self.current_frame = None
         self.last_process_time = 0
         self.frame_count = 0
-        # ★2026-10-06 由 DSH 新增：回放本地视频时的"本轮循环起始帧号"。
+        # 回放本地视频时的"本轮循环起始帧号"。
         # 视频会循环重播；每循环一圈把它设为当时的 frame_count，
         # 于是"视频时间"从 0 重新计时。作用有二：
         #   ① 事件片段窗口（触发时刻 ±5s）能对齐到视频内容，取到"车在路口"的帧；
@@ -409,7 +409,7 @@ class RealtimeViolationDetector:
         self.source_type = "camera"
         self.carla_source = None
         self._carla_auto_violator_attempted = False
-        self._last_carla_processed_frame = None        # ★2026-11-07 由 DSH 新增：记住当前视频源路径。
+        self._last_carla_processed_frame = None        # 记住当前视频源路径。
         #
         # 为什么需要（实测事故）：
         #   `POST /source {source_type:video, video_path:X}` 会调 start_camera(video_path=X)
@@ -499,29 +499,29 @@ class RealtimeViolationDetector:
         self._live_traffic_state = None
         self._last_traffic_state = None
         self._live_traffic_error = None
-        # 标注渲染所需数据（2026-10-02 由 DSH 新增）
+        # 标注渲染所需数据
         # _last_violations: 最近一帧违规列表（供画红框 + 显示违规类型）
         # _last_traffic_lights: 最近一帧红绿灯框+颜色（HSV 判定）
         # _plate_cache: {track_id: 车牌号}，后台异步填充，画框时零延迟读取
         self._last_violations = []
-        # ★框预测的观测计数（2026-10-06 由 DSH 新增）：用来回答
+        # 框预测的观测计数：用来回答
         #   "预测到底跑没跑、为什么没跑"，而不是靠猜。见 /status 的 predicted_boxes。
         self._pred_stats = {}
         self._last_predicted = []
-        # 带时效的"最近违规"缓存（2026-10-03 由 DSH 新增）
+        # 带时效的"最近违规"缓存
         # 背景：_last_violations 每帧被覆盖，且**无违规的帧会立刻清空**；
         # 而违规有确认时长(1.5s)+冷却期(8s)，绝大多数帧都没有违规 ->
         # 前端 /api/realtime/vehicles 几乎永远读到空列表（实测右栏恒为 0）。
         # 这里额外维护一份"最近 N 秒内出现过的违规"，供实时页面展示。
         self._recent_violations = []          # [{'v': 违规dict, 'ts': 时间戳}]
         self._recent_viol_ttl = float(os.environ.get('RECENT_VIOLATION_TTL', '10'))
-        # ★2026-10-10 由 DSH 新增：跨圈重复取证抑制的指纹表
+        # 跨圈重复取证抑制的指纹表
         #   {f"{类型}|{网格x}|{网格y}": 上次上报的墙钟时间}
         #   与 `_viol_last_report`（按类型、用视频时间、每圈归零）是**两套**机制：
         #   那一套管"一圈之内不重复"，这一套管"跨圈不重复"。
         self._viol_loop_dedup = {}
         self._last_traffic_lights = []
-        # ★★2026-10-09 由 DSH 新增：**场景标注热重载**的可观测状态。
+        # **场景标注热重载**的可观测状态。
         #
         # 背景（用户实测，设计单 §12.5 根因 B）：
         #   全仓只有 start_camera() 一处 load_scene() -> 运行中保存的标定
@@ -536,14 +536,14 @@ class RealtimeViolationDetector:
         self._scene_reload_at = 0.0         # 节流用：上次检查的墙钟
         self._scene_reload_count = 0        # 累计热重载次数（供 /status 观测）
         self._scene_reload_last = None      # 最近一次热重载的时间字符串
-        # ★2026-11-07 由 WorkBuddy 新增：CARLA 源的**稳定场景源标识**
+        # CARLA 源的**稳定场景源标识**
         # （固定字符串，不用 actor id / tick —— 那些每次重启都会飘）。
         # 标定文件路径 = scene_annotation._path_for(self._scene_source_id)。
         self._scene_source_id = None
-        # ★2026-11-07 由 WorkBuddy 新增：按车流方向的灯态（CARLA 仿真真值）
+        # 按车流方向的灯态（CARLA 仿真真值）
         #   {'away': 'red', 'toward': 'green'} —— 用于消除对向车流的误报。
         self._light_state_by_motion = {}
-        # ★★2026-10-09 由 DSH 新增：**检测类白名单**过滤的观测计数。
+        # **检测类白名单**过滤的观测计数。
         # 根因（设计单 §12.6 问题 2）：渲染器主循环只跳过红绿灯、其余照画，
         #   而 CLASS_CN_MAP 有 107 类、其中 83 类与交通无关 -> 用户看到"盆栽"被画成框。
         # 这里在检测出口按白名单裁掉，而不是只在绘制时跳过 —— 顺带让规则引擎/
@@ -559,7 +559,7 @@ class RealtimeViolationDetector:
         self.class_filter_mode = 'traffic'
         self._plate_cache = {}
         self._plate_lock = threading.Lock()
-        # ---- 云端咨询异步化（2026-10-03 由 DSH 实现：帧率三级解耦）----------
+        # ---- 云端咨询异步化----------
         # 背景：consult_cloud_dual 是 1-5 秒的同步网络调用，原先直接在 process_frame
         # 里执行，导致 process_lock 被长期占用 -> 大量帧被丢弃（实测 processed 仅
         # 0.7 fps，远低于配置的 3 fps）。
@@ -583,7 +583,7 @@ class RealtimeViolationDetector:
         self.multi_validator = MultiFrameValidator(
             window_size=_mf_window, confirm_threshold=max(5, _mf_window // 2))
         self.fps_monitor = FPSMonitor(window_size=30)
-        # GPT 升级 M06: 循环缓存 + 事件引擎（叠加层，不影响现有逻辑）
+        # 升级 M06: 循环缓存 + 事件引擎（叠加层，不影响现有逻辑）
         self.frame_buffer = self._init_frame_buffer()
         self.event_engine = self._init_event_engine(self.frame_buffer)
         self.active_events = {}  # event_id → TrafficEvent
@@ -627,7 +627,7 @@ class RealtimeViolationDetector:
             engine = TrafficEventEngine(
                 rule_plugins=plugins,
                 frame_buffer=frame_buffer,
-                # ★2026-11-07 由 DSH 改：60 -> 300，并把「同车同类型只报一次」交给引擎的去重。
+                # 改：60 -> 300，并把「同车同类型只报一次」交给引擎的去重。
                 #
                 # 为什么改（实测事故）：
                 #   原来 cooldown_sec=60，一辆**停在原地压线**的车每分钟被重报一次。
@@ -642,7 +642,7 @@ class RealtimeViolationDetector:
                 #
                 # 可用 VIOLATION_EVENT_COOLDOWN_SEC 覆盖。
                 cooldown_sec=float(os.environ.get("VIOLATION_EVENT_COOLDOWN_SEC", "300")),
-                # ★2026-10-06 由 DSH 注入统一时钟：
+                # 注入统一时钟：
                 # 回放本地视频时用"视频时间"，摄像头/CARLA 时 _now() 内部自动回退墙钟。
                 # 这样事件 trigger_time、冷却、证据帧窗口三者同源，
                 # 证据帧才能取到"车在路口"的那几帧（原先取到空镜头，AI 全判驳回）。
@@ -661,7 +661,7 @@ class RealtimeViolationDetector:
             logger.error(f"Event loop error: {e}")
 
     def _ensure_event_loop(self):
-        """保证后台事件循环在跑（2026-10-23 由 DSH 新增）
+        """保证后台事件循环在跑
 
         为什么需要它（用户报的"违规告警比画面标注慢"的真根因）：
           · `event_loop` 只在 `__init__` 里创建并启动**一次**；
@@ -752,7 +752,7 @@ class RealtimeViolationDetector:
 
     @staticmethod
     def classify_source(src):
-        """判定数据源类型（2026-10-03 由 DSH 新增）
+        """判定数据源类型
 
         统一抽象：让"导入视频"与"接入摄像头"走同一条代码路径。
           - 本地文件      -> ('file',  path)
@@ -778,7 +778,7 @@ class RealtimeViolationDetector:
         return ("file", s)      # 交给 OpenCV 报错，错误信息更明确
 
     # ------------------------------------------------------------------
-    # 场景标注**热重载**（2026-10-09 由 DSH 新增，设计单 §12.5 根因 B）
+    # 场景标注**热重载**
     # ------------------------------------------------------------------
     def _scene_config_path(self):
         """当前数据源对应的场景标注文件路径（与 scene_annotation 的命名规则同源）
@@ -837,7 +837,7 @@ class RealtimeViolationDetector:
 
         try:
             from scene_annotation import load_scene, video_key
-            # ★★2026-11-07 由 WorkBuddy 修正（真 bug，标定会「挂载成功又消失」）：
+            # 修正（真 bug，标定会「挂载成功又消失」）：
             #   原来这里取 src = self._source_path or self._source_url。
             #   **CARLA 源这两个都是 None**（CARLA 不是文件/流源）->
             #   load_scene(None) 返回空 dict -> 刚挂载好的 CARLA 标定被**清空**。
@@ -885,7 +885,7 @@ class RealtimeViolationDetector:
             kind, norm = self.classify_source(video_path) if video_path else ("camera", None)
             _video_like = video_path and kind in ("file", "stream")
             if _video_like:
-                # 先释放旧句柄，避免重复调用时泄漏（2026-10-02 由 DSH 修复）
+                # 先释放旧句柄，避免重复调用时泄漏
                 if self.cap is not None:
                     try:
                         self.cap.release()
@@ -914,7 +914,7 @@ class RealtimeViolationDetector:
                 self._video_sync_frame = None
                 self._video_pos_frame = None
                 self._last_visual_media_time = None
-                # ★2026-10-09 由 DSH 新增：记录该源的场景标注文件路径，
+                # 记录该源的场景标注文件路径，
                 # 供热重载比对 mtime（见 _scene_config_path / _maybe_reload_scene_annotation）。
                 # 必须在**源就绪时**算一次：video_key() 用原始字符串算 sha1，
                 # 之后再用 _source_path 重新推导可能因归一化差异得到另一个键。
@@ -929,7 +929,7 @@ class RealtimeViolationDetector:
                 self._scene_reload_last = None
                 logger.info(f"[RealtimeDetector] 数据源已就绪（{kind}）: {video_path}"
                             f"{' [循环播放]' if self._source_is_file else ' [持续流，不循环]'}")
-                # ★2026-10-06 由 DSH 新增：按数据源**自动选择判色模型**
+                # 按数据源**自动选择判色模型**
                 #
                 # 背景（子代理审计 U1/G3，是"唯一影响演示结果"的问题）：
                 #   报告结论是"采用 CNN5"，但 traffic_light_classifier 默认是 cnn4，
@@ -954,7 +954,7 @@ class RealtimeViolationDetector:
                 except Exception as _e:
                     logger.warning(f"[RealtimeDetector] 判色模型按源切换失败（沿用当前）: {_e}")
                 # 加载该源已保存的场景标注（人工/AI 描绘的斑马线、车道线等）
-                # 2026-10-03 由 DSH 新增：让"导入视频/接入摄像头"共享同一套标注机制
+                # 让"导入视频/接入摄像头"共享同一套标注机制
                 try:
                     from scene_annotation import load_scene
                     self._scene_annotation = load_scene(norm) or {}
@@ -974,14 +974,14 @@ class RealtimeViolationDetector:
                 # Windows 下优先使用 DirectShow 后端（CAP_DSHOW），大幅提高摄像头打开成功率
                 # 某些笔记本自带摄像头用默认 MSMF 后端会打不开或报"can't grab frame"
                 is_windows = os.name == 'nt'
-                # 清掉上一次"文件源"的状态（2026-10-03 由 DSH 修复）
+                # 清掉上一次"文件源"的状态
                 # 否则切到摄像头后 status 里仍显示 source_kind=file、loop_playback=True，
                 # 排查时会被误导（实测踩过）。
                 self.source_type = "camera"
                 self._source_is_file = False
                 self._source_path = None
                 self._source_url = None
-                # ★2026-10-06 由 DSH 新增：切回摄像头时把判色模型换回 CNN4。
+                # 切回摄像头时把判色模型换回 CNN4。
                 # 原因：CNN5 是在 CARLA 渲染数据上微调的，真实画面应用 CNN4
                 # （CNN4 用真实视频训练）。环境变量 TL_COLOR_MODEL 仍可覆盖。
                 try:
@@ -1034,7 +1034,7 @@ class RealtimeViolationDetector:
         - carla: 懒加载 CarlaSource，连接成功后由 _detection_loop 调 get_frame()
         """
         source_type = (source_type or "camera").lower()
-        # 2026-10-03 由 DSH 扩展：file/stream 与 video 等价（统一抽象，
+        # 扩展：file/stream 与 video 等价（统一抽象，
         # 让"导入视频"与"接入摄像头/手机流"走同一条代码路径）
         if source_type in ("file", "stream"):
             source_type = "video"
@@ -1082,7 +1082,7 @@ class RealtimeViolationDetector:
                         raise CarlaSessionError("CARLA camera sensor could not be attached")
                     self.source_type = "carla"
 
-                    # ★★2026-11-07 由 WorkBuddy 新增（任务三：让 CARLA 分支**真正加载标定**）
+                    # 新增（任务三：让 CARLA 分支**真正加载标定**）
                     #
                     # 改前的事实（用户与上一轮共同核实）：
                     #   CARLA 分支**没有**给 _scene_cfg_path 赋值，也**没有** load_scene()；
@@ -1118,7 +1118,7 @@ class RealtimeViolationDetector:
                         self._scene_source_id = None
                         self._scene_cfg_path = None
 
-                    # ★2026-11-07 由 DSH 新增（P0 联调实测缺口）：
+                    # 新增（P0 联调实测缺口）：
                     #   切到 carla 源后，原来**从不生成车流** —— CarlaSource 的
                     #   spawn_vehicles() 只有测试脚本会调，路由和检测器都不调。
                     #   结果画面是一个空路口，YOLO 只能检出红绿灯和盆栽，
@@ -1224,7 +1224,7 @@ class RealtimeViolationDetector:
                 logger.warning(f"[RealtimeDetector] 启动时重置 tracker 失败: {_tr_e}")
             self.processed_count = 0
             self.violation_count = 0
-            # ★★2026-10-10 由 DSH 修复（**离线取证不同步的真正根因之一**）：
+            # 修复（**离线取证不同步的真正根因之一**）：
             #   这里必须**同时**把视频时间基准归零。
             #
             #   背景：`_now()`（视频时间）= (frame_count - _loop_frame_base) / 源fps。
@@ -1247,7 +1247,7 @@ class RealtimeViolationDetector:
             self.frame_cache.clear()
             # 显示渲染线程：强制重画一帧（frame_count 归零后帧号可能和上一轮撞上）
             self._display_frame_id = -1
-            # GPT 升级 M06: 重启时清空循环缓存和活跃事件
+            # 升级 M06: 重启时清空循环缓存和活跃事件
             if self.frame_buffer is not None:
                 try:
                     self.frame_buffer.clear()
@@ -1255,7 +1255,7 @@ class RealtimeViolationDetector:
                     pass
             self.active_events.clear()
 
-        # ★★2026-10-23 由 DSH 修复：**每次启动都确保 WebSocket 推送的事件循环在跑**。
+        # **每次启动都确保 WebSocket 推送的事件循环在跑**。
         #   stop() 会停掉 event_loop 且不可复用，原实现从不重启 ->
         #   「开始→停止→再开始」之后推送永久失效（实测 push_failed=2 / 送达 0 条），
         #   前端只能退回 800ms 轮询（平均多等 400ms）。
@@ -1297,7 +1297,7 @@ class RealtimeViolationDetector:
             video_pace = 0.0
             is_video = False
             try:
-                # ★★2026-10-09 由 DSH 新增：**每轮检查场景标注是否被改过**。
+                # **每轮检查场景标注是否被改过**。
                 # 放在这里（而不是 process_frame 里）的原因：本循环既覆盖文件源
                 # 又覆盖摄像头/流源，且发生在读取帧**之前** —— 保存后的**下一帧**
                 # 就用新标定，不必等「停止→开始」（设计单 §12.5 根因 B）。
@@ -1351,7 +1351,7 @@ class RealtimeViolationDetector:
                         capture_frame_at = time.time()
                         self.current_frame = frame.copy()
                         self.frame_cache.append(frame.copy())
-                    # GPT 升级 M06: 写入循环缓存（携带最近检测结果）
+                    # 升级 M06: 写入循环缓存（携带最近检测结果）
                     self._buffer_frame(frame)
                 else:
                     # camera / video 数据源
@@ -1403,7 +1403,7 @@ class RealtimeViolationDetector:
                             pass
                     self._grabs_last = grabs
                     if not ret:
-                        # EOF 处理（2026-10-03 由 DSH 统一抽象）：
+                        # EOF 处理：
                         #   本地文件  -> 回到开头循环播放（视频时长有限）
                         #   网络流/摄像头 -> 永不 EOF；若真读失败则短暂退避重试
                         if is_video and getattr(self, "_source_is_file", True):
@@ -1517,7 +1517,7 @@ class RealtimeViolationDetector:
                 time.sleep(0.1)
 
     # ------------------------------------------------------------------
-    # 云端咨询异步化（帧率三级解耦，2026-10-03 由 DSH 实现）
+    # 云端咨询异步化
     # ------------------------------------------------------------------
     def _start_cloud_worker(self):
         """启动云端咨询后台线程（幂等）"""
@@ -1946,7 +1946,7 @@ class RealtimeViolationDetector:
         try:
             detections = self._yolo_detect(frame)
             _stage['detect_ms'] = round((time.perf_counter() - _t_frame) * 1000.0, 1)
-            # ★★2026-10-09 由 DSH 新增：**按交通类白名单过滤检测结果**。
+            # **按交通类白名单过滤检测结果**。
             #
             # 用户原话："画面中甚至还识别了路旁的盆栽"。
             # 根因（设计单 §12.6 问题 2）：COCO 的 80 类里 83 个类名与交通无关
@@ -1967,7 +1967,7 @@ class RealtimeViolationDetector:
                               if d.get('class_name') not in ('person', 'pedestrian')]
             result['detections'] = detections
 
-            # ★2026-10-06 由 DSH 新增：检测完成时间 + 检测间隔（供"框位置预测"用）
+            # 检测完成时间 + 检测间隔（供"框位置预测"用）
             #   预测需要一个"距上次检测过了多久"的基准，以及"一次检测大约多久"。
             #   用墙钟即可 —— 本地视频回放是按源 fps 节流读取的，墙钟与视频时间同步推进。
             try:
@@ -1987,7 +1987,7 @@ class RealtimeViolationDetector:
             pedestrians = []
             pedestrian_dets = []
             try:
-                # 传【视频时间】而不是让追踪器用墙钟（2026-10-04 由 DSH 修复）：
+                # 传【视频时间】而不是让追踪器用墙钟：
                 # 轨迹点的时间差决定测速结果。若用墙钟，检测慢于视频时
                 # 速度会被低估数倍，且同一视频在不同机器上结果不同。
                 # 视频时间 = 已处理帧序号 / 源视频帧率。
@@ -2052,7 +2052,7 @@ class RealtimeViolationDetector:
                     # 交通指标降级不能中断视频、检测、跟踪和事件主链路。
                     self._live_traffic_error = str(traffic_error)
                     logger.debug("实时交通状态更新失败: %s", traffic_error)
-                # 回填 track_id 到 detections（2026-10-03 由 DSH 新增）
+                # 回填 track_id 到 detections
                 # 背景：规则引擎 check_violations(detections) 产生的违规**不带车辆 ID**
                 # （仅 wrong_way 经行为引擎带了），导致前端"违规车辆"栏无法与追踪
                 # 车辆对应（右栏永远空）。此处用 IoU 把 track_id 写回检测框，
@@ -2095,7 +2095,7 @@ class RealtimeViolationDetector:
             except Exception as e:
                 logger.warning(f"[RealtimeDetector] 车辆追踪失败: {e}")
             
-            # ★2026-10-06 由 DSH 调整顺序 + 引入**车道级（受控方向）灯态**。
+            # 调整顺序 + 引入**车道级（受控方向）灯态**。
             #
             # 旧实现两个毛病：
             #   ① 顺序反了：先汇总灯态、后收集灯框 -> 用的是**上一帧**的判色结果；
@@ -2167,7 +2167,7 @@ class RealtimeViolationDetector:
                 'lane_lines': lane_lines
             }
 
-            # 合并"人工/AI 标注的场景要素"（2026-10-03 由 DSH 新增）
+            # 合并"人工/AI 标注的场景要素"
             # 标注（斑马线多边形/车道线/停止线/禁停区）优先于自动推断值，
             # 因为实测 COCO 不输出 crosswalk/lane_line 等类，自动推断不可靠。
             _ann = getattr(self, '_scene_annotation', None)
@@ -2188,7 +2188,7 @@ class RealtimeViolationDetector:
                     self.scene_config['pixel_per_meter'] = float(_ann['pixel_per_meter'])
                 if _ann.get('speed_limit'):
                     self.scene_config['speed_limit'] = float(_ann['speed_limit'])
-                # ★测速标定字段必须逐个带过来（2026-10-06 由 DSH 补）
+                # 测速标定字段必须逐个带过来
                 # 这里是**第二道静默丢弃**：scene_annotation._ALLOWED_KEYS 放行了
                 # 这些字段，但本处手工 copy 漏了它们 -> SpeedCalibrator 永远看不到
                 # 相机参数，超速换算永远落回 assumed（= 永远不判超速）。
@@ -2261,7 +2261,7 @@ class RealtimeViolationDetector:
                 
                 for behavior in behavior_results:
                     if behavior['is_violation']:
-                        # 2026-10-03 由 DSH 修正两处：
+                        # 修正两处：
                         #   ① 补 vehicle_id（行为引擎已在源头注入，之前在此丢失）
                         #   ② location 不再硬编码 (0,0) —— 假坐标会让几何归属
                         #      永远匹配不到车辆（这是"未归属"的直接原因）。
@@ -2300,7 +2300,7 @@ class RealtimeViolationDetector:
                             'source': 'behavior_engine'
                         })
                 
-                # ---- 运行时设置驱动的过滤（2026-10-03 由 DSH 升级）----------
+                # ---- 运行时设置驱动的过滤----------
                 # 控制台可实时改：① 每类检测开关 ② 每类置信度门槛 ③ 冷却/确认时长
                 # 目的：车辆多时关掉不关心的检测类型 -> 信息不乱；调门槛 -> 少误判
                 _rs = RUNTIME_SETTINGS
@@ -2325,7 +2325,7 @@ class RealtimeViolationDetector:
                         logger.debug(f"[RealtimeDetector] 违规过滤(开关+阈值): "
                                      f"{_before} -> {_after_switch} -> {len(violations)}")
 
-                # ---- 违规确认 + 冷却（2026-10-03 由 DSH 新增）------------------
+                # ---- 违规确认 + 冷却------------------
                 # 现象：解耦后 15fps，规则引擎在"每一帧"都判违规（违停规则只要
                 # 检测到车辆+区域条件即返回 True），实测违规率 96-99%；
                 # 仅提高置信度阈值无效（仍 96%+），加"持续 1.5s 才确认"也只降到 89%。
@@ -2347,7 +2347,7 @@ class RealtimeViolationDetector:
                     _dup_skipped = 0
                     for v in violations:
                         vt = v.get('violation_type') or v.get('behavior_type') or 'unknown'
-                        # ★★2026-10-23 由 DSH 修复：确认/冷却的**键从「类型」改成「类型+车辆」**。
+                        # 确认/冷却的**键从「类型」改成「类型+车辆」**。
                         #
                         # 病根（用户反馈：右栏比画面左上角慢很久、快车来不及抓拍）：
                         #   原来键只有 vt（违规类型）-> 同一类型的确认/冷却状态被**所有车共用**：
@@ -2381,7 +2381,7 @@ class RealtimeViolationDetector:
                         last = self._viol_last_report.get(vk, 0.0)
                         if (_now - last) < _cooldown:
                             continue                       # 该车冷却期内，不重复上报
-                        # ★★2026-10-10 由 DSH 新增：**跨圈重复取证抑制**。
+                        # **跨圈重复取证抑制**。
                         #
                         # 用户反馈："违规抓拍证据……存在不同步和重复的无意义的取证问题"。
                         # 实测根因（数据库 + trace 双重证据）：
@@ -2420,7 +2420,7 @@ class RealtimeViolationDetector:
                                     break
                             if _hit:
                                 _dup_skipped += 1
-                                # ★★2026-10-10 由 DSH 修正（用户反馈"违规告警窗口有时候
+                                # 修正（用户反馈"违规告警窗口有时候
                                 #   甚至就没有任何反应"）：
                                 #   `loop_dedup_sec` 抑制的**只是"再存一条证据/再报一次事件"**，
                                 #   不该把"告警栏的展示"一起掐掉。否则演示里会长时间挂着
@@ -2440,7 +2440,7 @@ class RealtimeViolationDetector:
                                 for _k in [k for k, ts in self._viol_loop_dedup.items() if ts < _cut]:
                                     self._viol_loop_dedup.pop(_k, None)
                         self._viol_last_report[vk] = _now
-                        # ★2026-10-23 由 DSH 补：_viol_last_report 现在按 (类型,车辆) 分键，
+                        # 补：_viol_last_report 现在按 (类型,车辆) 分键，
                         #   不再像旧代码那样天然只有 <=11 个键（按类型）。
                         #   长期运行（摄像头源 / track_id 持续增长）会无界膨胀，故按冷却期清理。
                         #   冷却期已过的条目留着也没用（下次进来 last 必然已超时）。
@@ -2452,7 +2452,7 @@ class RealtimeViolationDetector:
                     if _dup_skipped:
                         logger.info(f"[RealtimeDetector] 跨圈重复取证已抑制 {_dup_skipped} 条"
                                     f"（同一类型+同一位置，{int(_rs.get('loop_dedup_sec', 300))}s 内只报一次）")
-                    # ★2026-10-23 由 DSH 同步修复：清理用的 _present 必须与 _viol_hold 同键型。
+                    # 同步修复：清理用的 _present 必须与 _viol_hold 同键型。
                     #   否则（旧的纯类型集合）每个元组键都 不 in _present -> 每帧被全删 ->
                     #   确认时长永远生效不了（首发永远 first_seen=None，永远 continue）。
                     #   这是改键型时**必须一起改**的隐藏依赖，漏了就等于把这个功能静默关掉。
@@ -2478,7 +2478,7 @@ class RealtimeViolationDetector:
                 if violations:
                     result['violation_detected'] = True
                     result['violations'] = violations
-                    # 统一回填 vehicle_id（2026-10-03 由 DSH 新增）
+                    # 统一回填 vehicle_id
                     # 背景：规则引擎的违规在 violation_rules 内部已回填，但
                     # **行为引擎（behavior_engine）产生的违规没有**，实测
                     # speeding / illegal_parking 全部落入"未归属"（右栏恒空）。
@@ -2488,13 +2488,13 @@ class RealtimeViolationDetector:
                         ViolationRuleEngine._attach_vehicle_ids(violations, detections)
                     except Exception as _e:
                         logger.debug(f"[RealtimeDetector] vehicle_id 回填失败: {_e}")
-                    # 保存给标注渲染用（违规→红框+违规类型）（2026-10-02 由 DSH 新增）
+                    # 保存给标注渲染用（违规→红框+违规类型）
                     self._last_violations = violations
-                    # 同时写入带时效的最近违规缓存（2026-10-03 由 DSH 新增）
+                    # 同时写入带时效的最近违规缓存
                     self._push_recent_violations(violations)
                     highest_conf = max(v.get('confidence', 0.0) for v in violations)
                     result['confidence'] = highest_conf
-                    # ★★2026-10-11 由 DSH 调整：**把 WebSocket 推送提前到"画完框"这一刻**。
+                    # 调整：**把 WebSocket 推送提前到"画完框"这一刻**。
                     #
                     # 用户反馈："右边栏违规告警比视频左上角的报告还差一些（虽然有所改进）"。
                     # 实测定位（三处都有数字，不再靠猜）：
@@ -2523,7 +2523,7 @@ class RealtimeViolationDetector:
                         tracked_snapshot=dict(self.tracked_vehicles or {}),
                     )
                 else:
-                    # 本帧没有违规：清空，避免上一帧的红框残留（2026-10-02 由 DSH 新增）
+                    # 本帧没有违规：清空，避免上一帧的红框残留
                     self._last_violations = []
             else:
                 self._last_violations = []
@@ -2547,8 +2547,8 @@ class RealtimeViolationDetector:
             except Exception as e:
                 logger.warning(f"[RealtimeDetector] 行人闯红灯判定失败: {e}")
 
-            # GPT 升级 M06: 调用交通事件引擎（叠加层，不影响现有违规流程）
-            # ★2026-10-11 由 DSH 新增耗时观测：用户反馈"告警栏比画面标注慢"，
+            # 升级 M06: 调用交通事件引擎（叠加层，不影响现有违规流程）
+            # 新增耗时观测：用户反馈"告警栏比画面标注慢"，
             #   而画面标注（`_last_violations`）在这一步**之前**就已经画好了 ——
             #   所以怀疑是事件引擎（写事件视频/落库/云端复核）把后面的环节拖住。
             #   这里的耗时直接暴露到 /status 的 `event_engine_ms`，用数据说话。
@@ -2565,7 +2565,7 @@ class RealtimeViolationDetector:
                     logger.warning(f"[RealtimeDetector] 事件引擎耗时 {_ee_ms:.0f}ms"
                                    f"（有违规帧；画面标注已完成，但推送/落库会被它拖后）")
 
-            # ★逐帧 trace（2026-10-06 由 DSH 新增，默认关闭）
+            # 逐帧 trace
             self._trace_frame(result)
 
         except Exception as e:
@@ -2579,7 +2579,7 @@ class RealtimeViolationDetector:
         return result
 
     # ------------------------------------------------------------------
-    # ★逐帧 trace（2026-10-06 由 DSH 新增，默认关闭、关闭时零开销）
+    # 逐帧 trace
     #
     # 用途：把"识别成功率"从感觉变成可核对的数。评测脚本
     #   `_scripts\_evaluate_redlight.py` 用真值 CSV（灯态 readback_state /
@@ -2631,7 +2631,7 @@ class RealtimeViolationDetector:
     def _tl_model_info(self) -> dict:
         """当前判色模型信息（失败时返回空 dict，不影响 /status 其它字段）。
 
-        ★2026-10-06 由 DSH 新增，用于让外部（前端/运维）能核对
+        新增，用于让外部（前端/运维）能核对
         "后端实际加载的是哪一版判色模型"——这是子代理审计的 U1 疑点。
         """
         try:
@@ -2647,7 +2647,7 @@ class RealtimeViolationDetector:
             return {}
 
     def _now(self) -> float:
-        """当前时间 —— **按数据源类型选择时钟**（★2026-10-06 由 DSH 新增）。
+        """当前时间 —— **按数据源类型选择时钟**。
 
         * 回放本地视频（`_source_is_file`）-> **视频时间** = (frame_count - 本轮起点)/源帧率
         * 摄像头 / CARLA / 网络流        -> **墙钟**
@@ -2677,7 +2677,7 @@ class RealtimeViolationDetector:
                         fps = 0.0
                 if fps > 0.1:
                     _vt = (self.frame_count - getattr(self, '_loop_frame_base', 0)) / fps
-                    # ★2026-10-10 由 DSH 记录一个**踩过的坑**：
+                    # 记录一个**踩过的坑**：
                     # 这里**不能**把负值兜成 time.time()。我一开始就是这么"修"的，
                     # 结果更糟 —— `_now()` 是**视频时间**，被拿去算"事件触发 ± 窗口"
                     # 来定位关键帧，同时又被落库当时间戳；混用墙钟后事件表里
@@ -2837,7 +2837,7 @@ class RealtimeViolationDetector:
                     )
                     event_clip_frames = [(item[0], item[1]) for item in clip if len(item) >= 2]
                     video_path = self.frame_buffer.generate_event_video_path(event.event_id)
-                    # ★★2026-10-06 由 DSH 修复「事件视频快一倍」的根因。
+                    # 修复「事件视频快一倍」的根因。
                     # 原实现写死 fps=Config.FRAME_BUFFER_FPS(10)，但源视频实际是
                     # 20 fps 采集的（采集循环按源 fps 节流）-> 188 帧的真实跨度是
                     # 9.4 秒，却被当成 18.8 秒写盘 -> **时间轴拉长一倍，播放看着快一倍**。
@@ -2890,7 +2890,7 @@ class RealtimeViolationDetector:
                         logger.info(f"[RealtimeDetector] 事件 {event.event_id} 视频已保存: {saved}"
                                     f"（fps={_ev_fps}，{len(clip)} 帧；"
                                     f"源帧率={getattr(self, '_source_fps', 0) or '未知'}）")
-                        # 视频/关键帧就绪即落一次证据链（2026-10-03 由 DSH 新增）
+                        # 视频/关键帧就绪即落一次证据链
                         # 原因：证据链原先只在 AI 复核后落库，导致 triggered /
                         # 早退 rejected 的事件没有证据链（实测覆盖率仅 28%，
                         # 而视频/关键帧覆盖 99%）。这里补一次，保证
@@ -2909,7 +2909,7 @@ class RealtimeViolationDetector:
             # 证据提取阶段已结束；此后云端分析使用 event_clip_frames 的局部副本。
             self._mark_event_evidence_complete(event.event_id)
 
-            # ★★云端 AI 复核总开关（2026-10-06 由 DSH 新增，用户决策 C）
+            # 云端 AI 复核总开关
             # --------------------------------------------------------------
             # 用户原话："管理端的云端 ai 复核功能需要添加一个开关，
             #            不然现在会一直花没必要的钱。"
@@ -2944,7 +2944,7 @@ class RealtimeViolationDetector:
                         self.event_engine.get_event(event.event_id) or event
                 return
 
-            # 3) 判定是否需要云端 AI 复核（2026-10-03 由 DSH 新增门禁）
+            # 3) 判定是否需要云端 AI 复核
             # --------------------------------------------------------------
             # 背景（实测教训）：让云端视觉模型复核"超速"是**无效调用**。
             # 云端原话：「无雷达/激光测速读数或视频帧间位移计算数据，
@@ -3005,7 +3005,7 @@ class RealtimeViolationDetector:
                 logger.warning(f"[RealtimeDetector] 事件 {event.event_id} 提交 AI 失败: {e}")
                 return
 
-            # 4) 实际调用云端 AI（按事件分析，GPT §8）
+            # 4) 实际调用云端 AI
             try:
                 # 使用证据提取阶段固定下来的帧副本；不要在重启/清缓存后重新查询循环缓存。
                 # 不要把事件片段的前 5 帧伪装成"关键帧"：这会集中在时间窗口开头，
@@ -3025,7 +3025,7 @@ class RealtimeViolationDetector:
                 # 5) 应用 AI 结果，状态自动流转到 CONFIRMED / REJECTED / MANUAL_REVIEW
                 self.event_engine.apply_ai_result(event.event_id, ai_result)
 
-                # 5.5) 证据链落库（2026-10-03 由 DSH 新增，修复"541 条全空"）
+                # 5.5) 证据链落库
                 try:
                     _ev = self.event_engine.get_event(event.event_id) or event
                     self._persist_evidence_chain(_ev, ai_result=ai_result,
@@ -3114,7 +3114,7 @@ class RealtimeViolationDetector:
 
     @staticmethod
     def _light_in_rois(bbox, rois):
-        """灯框中心是否落在人工标注的灯态 ROI 内（2026-10-06 由 DSH 新增）"""
+        """灯框中心是否落在人工标注的灯态 ROI 内"""
         try:
             x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
         except (TypeError, ValueError, IndexError):
@@ -3132,10 +3132,10 @@ class RealtimeViolationDetector:
     def _scene_light_state_from_cnn(self, rois=None):
         """用判色器（CNN）逐框结果汇总出「场景灯态」
 
-        ★2026-10-04 由 DSH 新增：原来读的是上游专门红绿灯模型的裸色名，而它
+        新增：原来读的是上游专门红绿灯模型的裸色名，而它
           在本演示里**恒输出 'yellow'**（520/520 帧），导致 red_light 永不触发。
 
-        ★★2026-10-06 由 DSH 修正为**车道级（受控方向）灯态**：
+        修正为**车道级（受控方向）灯态**：
           旧实现取"画面里**任意一盏**灯"的最高优先级（红>绿>黄）。
           端到端实测后果（演示视频每个循环）：触发 5~6 次 red_light，
           其中多次发生在**被拍方向明明是绿灯**的时候 —— 画面里同时有 6 盏灯
@@ -3223,7 +3223,7 @@ class RealtimeViolationDetector:
         return mode
 
     def _filter_traffic_classes(self, detections):
-        """按 TRAFFIC_CLASS_WHITELIST 裁掉与交通无关的检测（2026-10-09 由 DSH 新增）
+        """按 TRAFFIC_CLASS_WHITELIST 裁掉与交通无关的检测
 
         用户原话："画面中甚至还识别了路旁的盆栽"。
 
@@ -3295,7 +3295,7 @@ class RealtimeViolationDetector:
 
     @staticmethod
     def _viol_position_key(vtype, v):
-        """违规的"类型 + 位置"指纹（2026-10-10 由 DSH 新增，用于跨圈重复抑制）
+        """违规的"类型 + 位置"指纹
 
         位置取 detection/evidence 里的 bbox 中心，按 **40px 网格**分桶：
           · 同一辆闯红灯的车在视频里位置**固定**（实测 bbox 左上角稳定在 (1000,280) 一带）
@@ -3318,7 +3318,7 @@ class RealtimeViolationDetector:
         return f"{vtype}|{int(cx // 40)}|{int(cy // 40)}"
 
     def _box_draw_stats(self):
-        """读取绘制侧的关联统计（2026-10-09 由 DSH 新增，供 /status 观测）
+        """读取绘制侧的关联统计
 
         单独包一层 try：渲染器可能因字体/依赖问题不可用，那也只应让这一个字段为空，
         不能让 /status 整个 500（本项目已有"辅助功能拖垮主链路"的教训）。
@@ -3353,7 +3353,7 @@ class RealtimeViolationDetector:
     def _predict_boxes(self, tracked_vehicles):
         """按「距上次检测过了多久」外推每辆车的框位置（**仅供显示**）
 
-        ★★2026-10-06 由 DSH 重写 —— 第一版有两个致命错误，导致功能**从未生效**：
+        重写 —— 第一版有两个致命错误，导致功能**从未生效**：
           ① 把 tracked_vehicles 当成 list 遍历，而它实际是
              `{track_id: {...}}` 的 **dict**（`vehicle_tracker` 返回 OrderedDict）
              -> 遍历出来的是字符串键 -> `v.get(...)` 抛 AttributeError
@@ -3492,7 +3492,7 @@ class RealtimeViolationDetector:
                               violations=None, scale=1.0, traffic_lights=None):
         """在帧上绘制识别框与中文标注
 
-        2026-10-02 由 DSH 重写：改用 annotation_renderer.AnnotationRenderer
+        重写：改用 annotation_renderer.AnnotationRenderer
         原因：
           1. cv2.putText 不支持中文（原实现里的 "逆行" 实际渲染为乱码/空）
           2. 需要"违规→红框+违规类型，正常→绿框不显示类型"的区分
@@ -3514,7 +3514,7 @@ class RealtimeViolationDetector:
         if traffic_lights is None:
             traffic_lights = getattr(self, "_last_traffic_lights", None) or []
 
-        # ★★2026-10-09 由 DSH 新增：**绘制侧 ROI 过滤**（设计单 §12.6 问题 1）
+        # **绘制侧 ROI 过滤**（设计单 .6 问题 1）
         #
         # 用户原话："左边不该识别的红绿灯还是识别了"。
         # 根因：灯态**判定**确实只认 ROI 内的灯（_scene_light_state_from_cnn），
@@ -3538,7 +3538,7 @@ class RealtimeViolationDetector:
             except Exception as e:
                 logger.debug(f"[RealtimeDetector] 灯框绘制过滤失败（改为全画）: {e}")
         self._lights_drawn = len(traffic_lights)
-        # 车牌：优先用后台识别线程写入的缓存（2026-10-03 由 DSH 接入）
+        # 车牌：优先用后台识别线程写入的缓存
         plates = {}
         try:
             with self._plate_lock:
@@ -3546,7 +3546,7 @@ class RealtimeViolationDetector:
         except Exception:
             plates = getattr(self, "_plate_cache", {}) or {}
 
-        # ★★2026-10-06 由 DSH 新增：**框位置预测**（解决"识别框跟不上车"）
+        # **框位置预测**（解决"识别框跟不上车"）
         # ------------------------------------------------------------------
         # 实测事实：端到端真实吞吐只有 ~2 fps（单帧 480~560ms，其中模型只占 139ms），
         #   而每处理 1 帧画面时间就跳过 **0.3 秒**（= 6 帧画面没检测）。
@@ -3647,7 +3647,7 @@ class RealtimeViolationDetector:
     def _crop_lit_lens(roi):
         """从红绿灯框里裁出「被点亮的那颗镜片」（上=红位 / 中=黄位 / 下=绿位）。
 
-        ★2026-10-04 由 DSH 新增。实测依据见调用点注释：
+        新增。实测依据见调用点注释：
           不做这步时 CNN5 在演示视频上 11/14，做了之后 14/14=100%。
         做法：竖直三等分，按「最亮 10% 像素的均值」选最亮的一片。
         兜底：框太小（<3px/片）或三片亮度接近时，原样返回，不冒险。
@@ -3686,7 +3686,7 @@ class RealtimeViolationDetector:
     def _collect_traffic_lights(self, frame, detections):
         """收集红绿灯框 + 颜色，写入 self._last_traffic_lights
 
-        2026-10-03 由 DSH 升级为 CNN 判色：
+        升级为 CNN 判色：
           - 优先用自训 CNN4（green/red/yellow/none），交叉验证 0.997
           - 判为 none -> **丢弃该框**（模型明确认为"这不是红绿灯"，即去误检）
           - CNN 不可用/置信度不足 -> 回退 HSV（保证功能不中断）
@@ -3703,7 +3703,7 @@ class RealtimeViolationDetector:
 
         for det in detections or []:
             cls = (det.get("class_name") or "").lower()
-            # ★2026-10-04 由 DSH 修正：**补上裸色名**。
+            # **补上裸色名**。
             #
             # 背景：项目里有一个专门的红绿灯颜色模型（image_recognizer.py:177
             #   'classes': ['red','yellow','green']），它输出的 class_name 就是
@@ -3722,7 +3722,7 @@ class RealtimeViolationDetector:
                 continue
             stats["total"] += 1
 
-            # ★ 2026-10-04 由 DSH 修正：**取消扩边**
+            # **取消扩边**
             #
             # 原实现：把 YOLO 框四周扩 25% 再喂判色器（理由是"分类器需要灯壳上下文"）。
             # 实测（377 张真实样本：red54 green48 yellow15 none260）证明扩边有害：
@@ -3767,7 +3767,7 @@ class RealtimeViolationDetector:
                 if state != "unknown":
                     stats["cnn"] += 1
 
-            # ---- HSV 兜底（2026-10-04 由 DSH 收紧）------------------------
+            # ---- HSV 兜底------------------------
             # 实测问题：真实视频上 CNN 与 HSV 一致率仅 23%，且出现
             #   CNN=red(conf 0.97) 而 HSV=green  —— **红→绿方向错误**，
             #   这是最危险的方向（会把闯红灯漏掉）。
@@ -3804,7 +3804,7 @@ class RealtimeViolationDetector:
         return out
 
     def _try_recognize_plates(self, frame):
-        """后台识别车牌（2026-10-03 由 DSH 新增）
+        """后台识别车牌
 
         为什么放后台线程：
           hyperlpr3 对"裁剪+放大"后的车辆图识别约 5-150ms，
@@ -3862,7 +3862,7 @@ class RealtimeViolationDetector:
         threading.Thread(target=worker, daemon=True, name="plate-ocr").start()
 
     def _push_recent_violations(self, violations):
-        """把本帧违规写入"带时效的最近违规"缓存（2026-10-03 由 DSH 新增）
+        """把本帧违规写入"带时效的最近违规"缓存
 
         为什么不直接用 _last_violations：它每帧被覆盖，且无违规的帧会立刻清空，
         而违规受"确认时长+冷却期"抑制，绝大多数帧都是空的 ->
@@ -3890,7 +3890,7 @@ class RealtimeViolationDetector:
             logger.debug(f"[RealtimeDetector] 最近违规缓存写入失败: {e}")
 
     def _push_repeat_alert(self, v):
-        """把"被跨圈抑制的重复违规"喂给展示缓存（2026-10-10 由 DSH 新增）
+        """把"被跨圈抑制的重复违规"喂给展示缓存
 
         与 `_push_recent_violations` 的区别：
           · 那条路走的是"**已确认并已上报**"的违规（会存证据、可能触发云端）；
@@ -3997,7 +3997,7 @@ class RealtimeViolationDetector:
         return kept, riders
 
     def _attach_track_ids(self, detections, iou_threshold: float = 0.12):
-        """把追踪得到的 track_id 回填到检测框上（2026-10-03 由 DSH 新增）
+        """把追踪得到的 track_id 回填到检测框上
 
         目的：让规则引擎产出的违规带上 `vehicle_id`，前端才能把违规与
         "哪辆车"对应起来（右侧违规车辆栏 / 拉近动画 / 证据归属都依赖它）。
@@ -4435,7 +4435,7 @@ class RealtimeViolationDetector:
     def _save_violation_evidence(self, frame, violations, detections=None):
         """保存违规证据：图片落盘 + **数据库落库（含车牌）** + 通知车主
 
-        2026-10-03 由 DSH 重写。原实现**只写图片文件、不写数据库**，
+        重写。原实现**只写图片文件、不写数据库**，
         导致：
           · violation_evidences 长期只有早期 API 测试的少量记录（实测 20 行）
           · 违规记录里没有车牌 -> 小程序"我的违规"永远匹配 0 条
@@ -4446,7 +4446,7 @@ class RealtimeViolationDetector:
             uploads_dir = Config.UPLOAD_DIR
             os.makedirs(uploads_dir, exist_ok=True)
 
-            # ★2026-10-10 由 DSH 加固：文件名加**毫秒**。
+            # 加固：文件名加**毫秒**。
             #   原实现只到"秒"（`%Y%m%d_%H%M%S`），而 `_persist_violation` 用的
             #   `image_path` 就是**这个文件名**（`os.path.basename`）。同一秒内如果
             #   出现两条同类型违规（多车同时闯红灯完全可能），后写入的会**覆盖**前一
@@ -4535,7 +4535,7 @@ class RealtimeViolationDetector:
             return None
 
     def _persist_evidence_chain(self, event, ai_result=None, note: str = ""):
-        """写入事件证据链到数据库（2026-10-03 由 DSH 新增）
+        """写入事件证据链到数据库
 
         ⚠ 背景：实测 `traffic_events.evidence_chain` **541 条全为空**
         （审计见 docs/AI_EVENT_REVIEW_AUDIT.md）。模型里该字段存在、
@@ -4694,7 +4694,7 @@ class RealtimeViolationDetector:
         event_data = {
             'event': 'violation_detected',
             'timestamp': result['timestamp'],
-            # ★2026-10-11 由 DSH 新增：**服务端发出这一刻的墙钟**（epoch ms）。
+            # **服务端发出这一刻的墙钟**（epoch ms）。
             #   用途：把"告警比画面慢"拆成两半 ——
             #     端到端 = (浏览器收到 - pushed_at) + (DOM 出现 - 浏览器收到)
             #              └── 服务端/网络 ──┘   └──── 前端渲染 ────┘
@@ -4716,7 +4716,7 @@ class RealtimeViolationDetector:
                 try:
                     await client.send_json(event_data)
                 except Exception as e:
-                    # ★2026-10-11 由 DSH 新增：**原来这里静默吞掉异常**（只把客户端移除）。
+                    # **原来这里静默吞掉异常**（只把客户端移除）。
                     #   实测后果：`push_scheduled` 在涨、`push_failed=0`，看起来"推得好好的"，
                     #   但客户端**一条都收不到** —— 完全无从判断。
                     #   教训同 T75：异步/兜底路径必须留下可观测痕迹。
@@ -4847,7 +4847,7 @@ class RealtimeViolationDetector:
         return {"success": True, "message": "检测已停止"}
 
     def get_status(self):
-        # ★2026-10-09 由 DSH 新增：读状态前**先检查标注有没有被改过**。
+        # 读状态前**先检查标注有没有被改过**。
         # 放在 with self.lock 之外（虽然 lock 是 RLock 可重入，但语义上这里是
         # "先把盘上的最新标定读进来，再报告"）。效果：管理端点了保存之后，
         # 下一个 1.5s 轮询就能看到 scene_annotation_reload_count +1、
@@ -4865,13 +4865,13 @@ class RealtimeViolationDetector:
                 if elapsed > 0:
                     fps = 1.0 / elapsed
 
-            # GPT 升级 M06: 事件引擎状态
+            # 升级 M06: 事件引擎状态
             event_engine_status = self._get_event_engine_status()
 
             return {
                 'running': self.running,
                 'camera_index': self.camera_index,
-                # 数据源可观测性（2026-10-03 由 DSH 新增）
+                # 数据源可观测性
                 # 之前 status 里没有这些字段，无法确认"当前到底在跑哪个源"，
                 # 排查时只能靠猜（实测踩过：以为换了视频其实没换）。
                 'source_type': getattr(self, 'source_type', None),
@@ -4880,13 +4880,13 @@ class RealtimeViolationDetector:
                 'video_path': getattr(self, '_source_path', None),
                 'source_url': getattr(self, '_source_url', None),
                 'loop_playback': bool(getattr(self, '_source_is_file', False)),
-                # ★2026-10-06 由 DSH 新增：暴露当前判色模型版本。
+                # 暴露当前判色模型版本。
                 # 原因（子代理审计 U1）：/status 原先不暴露模型，
                 # 导致外部无法判定"实际加载的是 CNN4 还是 CNN5"——
                 # 而这正是"演示时红灯判不出来"的隐蔽原因。
                 'tl_color_model': self._tl_model_info(),
                 'frame_rate': Config.FRAME_RATE,
-                # ★2026-10-06 由 DSH 新增：**实际生效的模型序列与调优参数**。
+                # **实际生效的模型序列与调优参数**。
                 # 起因：核对"helmet/lane 到底在不在跑"时，用 `cmd /k` 起的后端
                 # stdout 不落在日志文件里 -> 无法判定运行中实例的真实配置。
                 # 配置必须可观测（同一教训见 U1/G3）。
@@ -4946,7 +4946,7 @@ class RealtimeViolationDetector:
                 # 时不是"没人闯"，是"没条件判" —— 必须能看见，否则就是静默降级。
                 'pedestrian_rule_status': getattr(self, '_ped_rule_status', 'ok'),
                 'pedestrian_violation_count': int(getattr(self, '_ped_violation_count', 0) or 0),
-                # 红绿灯判色统计（2026-10-03 由 DSH 暴露）：
+                # 红绿灯判色统计：
                 #   total       本帧红绿灯检测框数
                 #   none_dropped 被 CNN 判为"非红绿灯"而丢弃的数量（去误检）
                 #   cnn / hsv   分别由 CNN / HSV 回退给出结论的数量
@@ -4955,14 +4955,14 @@ class RealtimeViolationDetector:
                                                {'total': 0, 'none_dropped': 0,
                                                 'cnn': 0, 'hsv': 0, 'unknown': 0}),
                 'traffic_light_confirmed': len(getattr(self, '_last_traffic_lights', []) or []),
-                # ★2026-10-06 由 DSH 新增：灯态作用域可观测性
+                # 灯态作用域可观测性
                 #   roi      = 只取了人工标注 ROI 内的灯（车道级，可信）
                 #   roi_miss = 标了 ROI 但本帧 ROI 内没判出灯（判色器漏检）
                 #   frame    = **未标注 ROI**，取的是画面里任意一盏灯 -> 闯红灯不可信
                 'traffic_light_state': getattr(self, '_light_scope_state', None),
                 'traffic_light_scope': getattr(self, '_light_scope', 'frame'),
                 'traffic_light_matched': getattr(self, '_light_matched', 0),
-                # ★2026-10-09 由 DSH 新增：**绘制侧 ROI 过滤**的可观测性。
+                # **绘制侧 ROI 过滤**的可观测性。
                 #   lights_collected = 本帧**收集到的全部**判出颜色的灯（全画面，未过滤）
                 #   lights_drawn     = 经 ROI 过滤后**交给渲染器**的灯（**IoU 去重前**）
                 #   traffic_light_matched（上面）= ROI 过滤后的灯数（判定用的那份）
@@ -4984,7 +4984,7 @@ class RealtimeViolationDetector:
                 #     `_scripts\_verify_trace_roi_filter.py`，2026-10-10 实测 73/73 帧）。
                 'traffic_lights_collected': getattr(self, '_lights_filtered_for_draw', 0),
                 'traffic_lights_drawn': getattr(self, '_lights_drawn', 0),
-                # ★2026-10-09 由 DSH 新增：**场景标注热重载**状态（设计单 §12.5 根因 B）。
+                # **场景标注热重载**状态（设计单 .5 根因 B）。
                 # 用户当前的核心痛点："运行中保存的标定要等停止→开始才生效"。
                 # 这里暴露"上次热重载时间 / 累计次数 / 当前生效的 ROI 数"，
                 # 保存后刷新 /status 就能证明**不用重启**（三级证据）。
@@ -4992,13 +4992,13 @@ class RealtimeViolationDetector:
                 'scene_annotation_reload_count': int(getattr(self, '_scene_reload_count', 0) or 0),
                 'scene_annotation_roi_count': len(
                     (getattr(self, '_scene_annotation', None) or {}).get('traffic_light_roi') or []),
-                # ★2026-10-09 由 DSH 新增：**检测类白名单**过滤统计（设计单 §12.6 问题 2）。
+                # **检测类白名单**过滤统计（设计单 .6 问题 2）。
                 # 先看 dropped 与 last_dropped_classes，再决定要不要扩白名单 ——
                 # 否则"盆栽不画了"会以"某条规则悄悄失效"为代价。
                 'class_filter_stats': getattr(self, '_class_filter_stats', {}),
                 # ★2026-11-17 新增：当前生效的检测类过滤模式（traffic / all）
                 'class_filter_mode': getattr(self, 'class_filter_mode', 'traffic'),
-                # ★2026-10-09 由 DSH 新增：**绘制侧"每辆车几个框"的关联统计**。
+                # **绘制侧"每辆车几个框"的关联统计**。
                 # 起因：用户的"每辆车两个框"是**不报错、不写日志**的回归，只能靠肉眼看出来。
                 # 现在把渲染器每帧的关联结果暴露出来（见 annotation_renderer._BOX_STATS）：
                 #   main_boxes          主循环（遍历 detections）画了几个框
@@ -5009,7 +5009,7 @@ class RealtimeViolationDetector:
                 # ⚠ 与 traffic_lights_* 同理：**只有真有 MJPEG 客户端时才会更新**
                 #   （绘制侧不跑就不刷新），`last_update` 可用于确认新鲜度。
                 'box_draw_stats': self._box_draw_stats(),
-                # ★2026-10-11 由 DSH 新增：**WebSocket 推送侧的可观测性**。
+                # **WebSocket 推送侧的可观测性**。
                 # 起因：前端告警改用"收到推送即刷新"后，实测"一次推送都没到"，
                 # 而 violation_count 明明在涨。这三个字段能立刻分清是哪种原因：
                 #   ws_clients      —— 后端登记了几个 WebSocket 客户端（0 = 前端没连上/被移除）
@@ -5026,14 +5026,14 @@ class RealtimeViolationDetector:
                     'push_scheduled': int(getattr(self, '_ws_push_scheduled', 0)),
                     'push_failed': int(getattr(self, '_ws_push_failed', 0)),
                 },
-                # ★2026-10-11 由 DSH 新增：**事件引擎耗时**（排查"告警栏比画面标注慢"）
+                # **事件引擎耗时**（排查"告警栏比画面标注慢"）
                 #   画面标注在事件引擎之前就画好了；若事件引擎耗时长，它后面的
                 #   推送/落库/通知都会被拖后，用户就会觉得"画面已经报了、告警栏还没动"。
                 'event_engine_ms': getattr(self, '_event_engine_last_ms', None),
                 'event_engine_max_ms': getattr(self, '_event_engine_max_ms', None),
                 'pending_count': self.multi_validator.pending_count,
                 'confirmed_count': self.multi_validator.confirmed_count,
-                # GPT 升级 M06: 事件引擎 + 循环缓存状态
+                # 升级 M06: 事件引擎 + 循环缓存状态
                 'frame_buffer_size': self.frame_buffer.size if self.frame_buffer else 0,
                 'frame_buffer_duration': round(self.frame_buffer.duration, 2) if self.frame_buffer else 0.0,
                 'active_events': len(self.active_events),
@@ -5070,7 +5070,7 @@ class RealtimeViolationDetector:
                 'triggered': status_counts['triggered'],
                 'recording': status_counts['recording'],
                 'ai_reviewed': status_counts['ai_reviewed'],
-                # ★2026-11-07 由 WorkBuddy 新增：落库成功/失败计数。
+                # 落库成功/失败计数。
                 #   事件驱动落库一旦失败，内存里有、库里没有 —— 这个计数
                 #   让「静默失效」变成可观测项（不再只能翻日志）。
                 'persist_success': int(getattr(self.event_engine, '_persist_success', 0) or 0),
@@ -5131,7 +5131,7 @@ class RealtimeViolationDetector:
                 self.frame_count += 1
                 self.frame_cache.append(frame.copy())
 
-            # GPT 升级 M06: 外部帧也写入循环缓存
+            # 升级 M06: 外部帧也写入循环缓存
             self._buffer_frame(frame)
 
             result = self.process_frame(frame)

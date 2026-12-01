@@ -45,7 +45,7 @@ class ViolationRuleEngine:
         self.config = config or {}
         
         self.default_config = {
-            # 2026-10-03 由 DSH 收紧：原值 0.5/0.3/0.4 过于宽松，导致几乎每帧都报违规
+            # 收紧：原值 0.5/0.3/0.4 过于宽松，导致几乎每帧都报违规
             # （实测 80 秒 519 条），演示时满屏红框。提高后显著降低误报。
             # 注意：这些是"本地规则判定"的置信度门槛，与云端咨询门槛（CONSULT_THRESHOLD）独立。
             'confidence_threshold': 0.65,
@@ -129,7 +129,7 @@ class ViolationRuleEngine:
         return ((c1[0] - c2[0]) ** 2 + (c1[1] - c2[1]) ** 2) ** 0.5
 
     # ------------------------------------------------------------------
-    # 多边形区域判定（2026-10-03 由 DSH 新增）
+    # 多边形区域判定
     # 用于人工/自动标注的斑马线、禁停区等：不再依赖检测类，改用几何判定
     # ------------------------------------------------------------------
     @staticmethod
@@ -445,7 +445,7 @@ class ViolationRuleEngine:
                             in_special_area = True
                             break
 
-            # ---- 人工/自动标注的斑马线多边形（2026-10-03 由 DSH 新增）----------
+            # ---- 人工/自动标注的斑马线多边形----------
             # 背景：原实现依赖 CROSSWALK_CLASSES 检测类，而 COCO 模型不输出该类
             # （实测 0 检出），导致"斑马线违停"规则永远不生效。
             # 方案（参考参考项目的"运行前人工标注"思路）：
@@ -464,7 +464,7 @@ class ViolationRuleEngine:
             duration = scene_config.get('park_duration_seconds', 0) if scene_config else 0
             exceeds_duration = duration > max_duration
             
-            # ---- 违停判定（2026-10-04 由 DSH 修正）------------------------
+            # ---- 违停判定------------------------
             # 原实现：is_violation = in_special_area **or** is_no_parking_zone
             #                     **or** exceeds_duration
             #
@@ -663,7 +663,7 @@ class ViolationRuleEngine:
         
         try:
             from vehicle_tracker import vehicle_tracker
-            # ★2026-10-06 由 DSH 修正：原来不传 frame_width，用的是 tracker 默认
+            # 原来不传 frame_width，用的是 tracker 默认
             # **1280**，而本项目画面是 1920 -> 0.7*1280=896 的"对向车道"阈值严重偏左，
             # 车在画面中右侧（x≈1200）也会被判在对向车道。
             _fw = int((scene_config or {}).get('frame_width') or 0) or 1280
@@ -866,7 +866,7 @@ class ViolationRuleEngine:
                 if result['is_violation']:
                     violations.append(result)
 
-        # 统一回填 vehicle_id（2026-10-03 由 DSH 新增）
+        # 统一回填 vehicle_id
         # 背景：规则引擎产生的违规原本**不带车辆 ID**，前端无法把违规与追踪
         # 车辆对应（"违规车辆"栏永远空）。检测框在追踪后已被回填 track_id
         # （见 realtime_detector._attach_track_ids），这里把该 ID 传进违规。
@@ -912,7 +912,7 @@ class ViolationRuleEngine:
         _valid = {tid for tid, _t in vehs}
 
         for v in violations:
-            # 2026-10-03 由 DSH 修正：已带 ID 也要校验是否**仍在当前车辆集合**，
+            # 已带 ID 也要校验是否**仍在当前车辆集合**，
             # 否则会保留失效旧 ID（实测行为引擎给的是上一批 track id，
             # 导致违规永远挂不到当前车辆上）。失效则重新做几何归属。
             _existing = v.get('vehicle_id', v.get('track_id'))
@@ -975,7 +975,7 @@ class ViolationRuleEngine:
                             if t[0] <= px <= t[2] and t[1] <= py <= t[3]:
                                 assigned = tid
                                 break
-            # ④ 不再"全场仅一辆车就归给它"（2026-10-03 由 DSH 修正）
+            # ④ 不再"全场仅一辆车就归给它"
             # 原因：这会把"没有几何依据"的违规硬塞给唯一在场的车辆。
             # 实测后果：红灯违规被归属到画面中央的卡车（它并未闯红灯），
             # 正是"框在空地上/归属错误"的来源。无匹配宁可**留空**
@@ -983,7 +983,7 @@ class ViolationRuleEngine:
             if assigned is not None:
                 v['vehicle_id'] = assigned
                 v['track_id'] = assigned
-                # 同步更新 evidence 内的旧 ID（2026-10-03 由 DSH 修正）
+                # 同步更新 evidence 内的旧 ID
                 # 否则路由层递归提取时会优先拿到 evidence 里的**失效旧 ID**，
                 # 把刚修好的归属又覆盖掉。
                 ev = v.get('evidence')

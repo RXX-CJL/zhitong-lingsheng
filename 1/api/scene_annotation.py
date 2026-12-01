@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """场景标注（Scene Annotation）—— 人工描绘 / AI 自动检测
 
-背景（2026-10-03 由 DSH 实现，融合参考项目"运行前人工标注"的思路）：
+背景：
   实测 COCO 模型**不输出**斑马线/车道线等交通设施类（`CROSSWALK_CLASSES`
   永远 0 检出），导致"斑马线违停""压线"等规则形同虚设。
   参考项目的做法是**运行前人工标注**场景要素 —— 可靠且立刻生效。
@@ -34,7 +34,7 @@ SCENE_DIR = os.path.join(BASE_DIR, "output", "scene_configs")
 os.makedirs(SCENE_DIR, exist_ok=True)
 
 # 允许的标注字段（白名单，避免脏数据写库）
-# 2026-10-03 由 DSH 扩充：加入**速度标定参数**，否则人工标定的
+# 扩充：加入**速度标定参数**，否则人工标定的
 # pixel_per_meter / ppm_ref_y 等会被静默丢弃，导致车速永远走 "assumed" 粗估。
 _ALLOWED_KEYS = ("crosswalk_zones", "lane_lines", "stop_line_y",
                  "no_parking_zones", "road_direction", "speed_limit",
@@ -46,13 +46,13 @@ _ALLOWED_KEYS = ("crosswalk_zones", "lane_lines", "stop_line_y",
                  "crosswalk_width_m",    # 斑马线实际宽度（默认 3.0m）
                  "y_horizon_ratio",      # 地平线位置（占画面高比例，默认 0.30）
                  "frame_width", "frame_height",
-                 # --- 区域标注（2026-10-04 由 DSH 新增，用户明确要求）---
+                 # --- 区域标注---
                  # 用户原话："导入视频时最关键的斑马线，公路，人行道，
                  #           可停车，不可停车……最好需要人工手绘"
                  "road_zones",           # 公路区域（多边形列表）
                  "sidewalk_zones",       # 人行道区域
                  "parking_zones",        # 可停车区域
-                 # --- 相机几何（2026-10-04 由 DSH 新增，测速准确的前提）---
+                 # --- 相机几何---
                  # 实测证明：几何标定必须知道相机真实参数；缺省值不匹配时
                  # 测速偏 2.4 倍，远处甚至算出 158 km/h 的荒谬值。
                  # ★2026-10-06 更正：那条"2.4 倍/158km/h"的实测是拿一份
@@ -65,17 +65,17 @@ _ALLOWED_KEYS = ("crosswalk_zones", "lane_lines", "stop_line_y",
                  "camera_yaw_deg",       # 偏航角（度，CARLA 约定）
                  "camera_world_x",       # 可选：相机世界 x（仅多机位对齐用）
                  "camera_world_y",       # 可选：相机世界 y
-                 # --- 人工点选标定（2026-10-06 由 DSH 新增）---
+                 # --- 人工点选标定---
                  # [{'u':像素x,'v':像素y,'x':地面米,'y':地面米} × ≥4]
                  # 连相机参数都不知道时用；与相机参数同时给出会**自动交叉校核**。
                  "ground_points",
-                 # --- 车道级灯态 ROI（2026-10-06 由 DSH 新增）---
+                 # --- 车道级灯态 ROI---
                  # [[x1,y1,x2,y2], ...]：**控制被拍方向**的那盏（几盏）信号灯
                  # 在画面上的区域。闯红灯判定只认 ROI 内的灯态。
                  # 不标的后果（实测）：画面里任意一盏红灯（含横向车道、CAM-2 小窗）
                  # 都会被当成"本方向红灯" -> 演示视频每循环误报 5~6 次。
                  "traffic_light_roi",
-                 # --- 来源标识（2026-11-05 由 DSH 新增）---
+                 # --- 来源标识---
                  # 为什么必须加进白名单：save_scene 会无条件写入 `_source`（视频路径/流URL），
                  # 但 load_scene 只保留本白名单内的键 → 运行时读回的 scene_config 里
                  # **永远没有 `_source`**。后果（实测）：证据链 location 一直为空，
@@ -87,7 +87,7 @@ _ALLOWED_KEYS = ("crosswalk_zones", "lane_lines", "stop_line_y",
 def video_key(source: str) -> str:
     """把视频路径/流 URL 归一化成稳定的存储键
 
-    ★2026-11-07 由 DSH 修：**同一个视频，换个路径写法就换了 key**。
+    修：**同一个视频，换个路径写法就换了 key**。
 
     实测证据（同一个 dual_cam_demo_h264.mp4，四种写法 → 四个 key）：
       E:/output/_dual_cam_demo/dual_cam_demo_h264.mp4   -> ..._681a24273f1d
@@ -157,7 +157,7 @@ def _find_legacy_path(source: str):
 
 
 def _path_for(source: str) -> str:
-    # ★2026-11-07 由 WorkBuddy 新增：**空源标识直接报错**。
+    # **空源标识直接报错**。
     #   原来 source=None 会走 video_key(None) 生成一个**看似合法**的路径，
     #   于是 load_scene(None) 返回 {}（"该源无标注"），
     #   调用方会**用空 dict 覆盖掉正在生效的标定** —— CARLA 源就踩过这个坑
@@ -224,7 +224,7 @@ def save_scene(source: str, config: Dict, annotated_by: str = "manual",
                merge: bool = True) -> Dict:
     """保存标注（只保留白名单字段；写入来源与时间）
 
-    2026-10-03 由 DSH 修复：默认改为**合并**语义（merge=True）。
+    修复：默认改为**合并**语义（merge=True）。
     原实现整份替换，导致"只画一个斑马线"会把此前人工标定的
     pixel_per_meter / lane_width_px / stop_line_y 等**静默清空**
     （实测：前端标注演示后标定参数全丢）。传 merge=False 可强制替换。
@@ -287,7 +287,7 @@ def list_scenes() -> List[Dict]:
 def auto_detect_crosswalk(frame: np.ndarray, max_zones: int = 3) -> List[List[List[int]]]:
     """自动检测斑马线，返回候选四边形列表 [[[x,y]x4], ...]
 
-    2026-10-03 由 DSH 收紧（原版过检严重：把整个下半屏当候选）：
+    收紧（原版过检严重：把整个下半屏当候选）：
       新增约束 —— ① 宽度上限（不得超过画面宽 60%）
                   ② 高度范围（斑马线是"宽扁带"，8~18% 画面高）
                   ③ 等间距条纹检测（斑马线的强特征：亮暗交替周期稳定）

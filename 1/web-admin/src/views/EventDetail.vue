@@ -639,7 +639,7 @@ const DIRECTION_CN = {
   down: '向下',
   unknown: '未知'
 }
-// 违规类型中文名已统一到 utils/format.js 的 TYPE_MAP（2026-10-23 由 DSH 删除本地映射补丁）
+// 违规类型中文名已统一到 utils/format.js 的 TYPE_MAP
 // 历史教训：这里曾用 4 条局部映射掩盖 format.js 缺 5 类的根因，导致其他页面仍漏英文
 
 const route = useRoute()

@@ -3,7 +3,7 @@
  */
 App({
   globalData: {
-    // 2026-10-03 由 DSH 修正三处（原值有 3 个错误）：
+    // 修正三处（原值有 3 个错误）：
     //   ① 端口 8000 -> 8001（项目后端实际监听 8001）
     //   ② 前缀改为 /api/wx（后端小程序接口的真实前缀）
     //   ③ 补 baseUrl 字段 —— utils/api.js 读的是 globalData.baseUrl，
@@ -26,7 +26,7 @@ App({
     wx.login({
       success: res => {
         if (res.code) {
-          // 2026-10-03 由 DSH 修正：后端接口是 POST /api/wx/login
+          // 后端接口是 POST /api/wx/login
           // （原 /wechat/code2session 在后端不存在）
           this.request('/login', { code: res.code }, 'POST').then(result => {
             if (result && result.openid) {
@@ -53,7 +53,7 @@ App({
         method,
         header: {
           'content-type': 'application/json',
-          // 2026-10-03 由 DSH 修正：后端 /api/wx/* 要求的鉴权头是 X-Openid
+          // 后端 /api/wx/* 要求的鉴权头是 X-Openid
           // （原为 Authorization: Bearer <token>，后端不识别）
           'X-Openid': openid
         },

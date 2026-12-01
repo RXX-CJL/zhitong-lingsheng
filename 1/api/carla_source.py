@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------- #
-# 世界坐标 -> 像素投影（2026-11-07 由 WorkBuddy 新增）
+# 世界坐标 -> 像素投影
 #
 # 为什么需要：任务单要求「按**停止线地理坐标**找灯」，而不是硬编码 Actor ID
 # （CARLA 重启后灯的 Actor ID 会变）。要判断「这条停止线在画面里的哪个像素」，
@@ -128,14 +128,14 @@ class CarlaSource:
         self._fixed_delta: float = 0.05
 
         # ------------------------------------------------------------------ #
-        # 相机几何（2026-11-07 由 WorkBuddy 新增）
+        # 相机几何
         # 记录 attach_camera 实际使用的机位与画幅，供「世界坐标 -> 像素」投影使用。
         # 不从 actor 反查：新建 actor 在下一次 tick 前 get_transform() 返回 (0,0,0)。
         # ------------------------------------------------------------------ #
         self._camera_geom: Optional[Dict[str, Any]] = None
 
         # ------------------------------------------------------------------ #
-        # 闯红灯违规车会话（2026-11-07 由 WorkBuddy 新增）
+        # 闯红灯违规车会话
         # ------------------------------------------------------------------ #
         self._violator_lock = threading.Lock()
         self._violator_actor: Any = None
@@ -358,7 +358,7 @@ class CarlaSource:
                     carla.Rotation(pitch=_pitch, yaw=_yaw, roll=_roll),
                 )
                 mode = f'roadside({_x:.1f},{_y:.1f},{_z:.1f} pitch={_pitch:.1f} yaw={_yaw:.1f})'
-                # ★2026-11-07 由 WorkBuddy 新增：记录路侧机位几何，
+                # 记录路侧机位几何，
                 # 供 project_world_to_pixel() 用（找「画面里的停止线」）。
                 self._camera_geom = {
                     'x': _x, 'y': _y, 'z': _z,
@@ -809,7 +809,7 @@ class CarlaSource:
             return False
 
     # ------------------------------------------------------------------ #
-    # ★闯红灯（2026-11-07 由 WorkBuddy 重做）
+    # 闯红灯
     #
     # 旧实现的问题（任务单已实测确认）：
     #   只做 set_autopilot(False) + throttle=1.0，而车的朝向由**随机 spawn point**
@@ -829,7 +829,7 @@ class CarlaSource:
     def find_red_light_approach(self, prefer_lower_half: bool = True):
         """按**本机位画面**挑选可拍到的受控红灯进口，并同时找出**对向进口**。
 
-        ★2026-11-07 由 WorkBuddy 新增「对向进口」的原因（实测误报）：
+        新增「对向进口」的原因（实测误报）：
           画面里同时有 8~15 盏灯。若把**一个**进口的灯态当作全场灯态，
           对向车流（自己的进口是绿灯、合法通过）会被判成闯红灯 ——
           实测数据库里出现了 4 条这种假阳性（轨迹首点 y≈160 = 对向停止线）。
@@ -1177,7 +1177,7 @@ class CarlaSource:
 
         返回 vehicle actor id，失败返回 None。
 
-        2026-11-07 重做（WorkBuddy）。旧实现见方法上方注释：随机 spawn point +
+        重做。旧实现见方法上方注释：随机 spawn point +
         油门直行，车不一定朝红灯，实测从来判不出 red_light。
         """
         if not self._ensure_connected():

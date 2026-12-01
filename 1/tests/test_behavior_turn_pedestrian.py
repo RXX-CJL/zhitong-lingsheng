@@ -2,7 +2,7 @@
 """
 behavior_engine 两类空壳行为（illegal_turn / pedestrian_crossing）单测
 
-2026-11-08 由 DSH/api.3 新增。
+新增。
 对应任务：补齐 BEHAVIOR_TYPE_CN 里已定义但未实现的 8 类行为中缺失的 2 类。
 
 跑法（在 E:/output/1 目录下）：

@@ -31,7 +31,7 @@ const router = createRouter({
       component: () => import('../views/EventCenter.vue')
     },
     {
-      // 实时直播页（2026-10-03 由 DSH 新增）
+      // 实时直播页
       // 三栏裸眼 3D 布局：左=未违规车辆 / 中=视频处理效果 / 右=违规车辆
       path: '/live',
       name: 'LiveMonitor',
@@ -68,7 +68,7 @@ const router = createRouter({
       redirect: '/live'
     },
     {
-      // 零硬件俯视数字孪生（2026-11-08 由 DSH 新增）
+      // 零硬件俯视数字孪生
       path: '/twin',
       name: 'Twin2D',
       component: () => import('../views/Twin2D.vue')

@@ -32,7 +32,7 @@ const LEVELS = { DEBUG: 10, INFO: 20, WARN: 30, ERROR: 40, FATAL: 50 }
 const LEVEL_ORDER = ['DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL']
 
 /**
- * ★★2026-10-10 由 DSH 新增：**循环引用安全的 JSON 序列化**。
+ * 新增：**循环引用安全的 JSON 序列化**。
  *
  * 真实事故（用户 2026-10-10 反馈）：在 /settings 页点「导出」报
  *   TypeError: Converting circular structure to JSON
@@ -194,7 +194,7 @@ function push(level, tag, args) {
     } else if (typeof a === 'string' || typeof a === 'number' || typeof a === 'boolean' || a == null) {
       parts.push(String(a))
     } else {
-      // ★★2026-10-10 由 DSH 修正（导出崩溃的根因①）：
+      // 修正（导出崩溃的根因①）：
       // 旧写法 `const s = JSON.stringify(a)` 在 a 有**循环引用**时直接抛错，
       // 于是走 catch 把**原始对象**存进 extra -> 导出/落盘时才炸。
       // 现在改为「先安全序列化，再决定放 message 还是 extra」，

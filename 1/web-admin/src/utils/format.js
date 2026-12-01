@@ -1,4 +1,4 @@
-// 违规类型中文名 —— 全站唯一来源（2026-10-23 由 DSH 补全 6 -> 11 类）
+// 违规类型中文名 —— 全站唯一来源
 // 依据：api/behavior_engine.py:50-59 BEHAVIOR_TYPE_CN(8)
 //     + api/rule_engine/plugins/traffic_plugin.py:41-52 TRAFFIC_TYPE_CN(9, 独有 no_helmet)
 //     + urban_management_plugin.py:289 street_stall / public_security_plugin.py:284 crowd_gathering
@@ -26,7 +26,7 @@ export const STATUS_MAP = {
   rejected: '已驳回'
 }
 
-// 违规类型语义色（2026-10-23 由 DSH 统一）
+// 违规类型语义色
 // 结构逻辑：暖色 = 动态危险驾驶，冷色 = 静态/轻微违法 —— 颜色本身即严重度线索
 // base: _ui_optimization_verdict.md §2.4（7 类，经三模型评审）
 export const TYPE_COLORS = {

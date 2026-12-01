@@ -183,7 +183,7 @@ def wx_review(req: ReviewRequest):
 
 @router.get("/overview")
 def wx_overview(x_openid: Optional[str] = Header(None, alias="X-Openid")):
-    """首页看板（2026-10-03 由 DSH 新增）
+    """首页看板
 
     小程序首页需要 total/today/pending/confirmed 这几个数，
     原 `/api/wx/stats` 返回的是系统级统计，字段对不上。此接口按
@@ -235,7 +235,7 @@ def wx_overview(x_openid: Optional[str] = Header(None, alias="X-Openid")):
 @router.get("/violations/list")
 def wx_violations_alias(limit: int = 20, page: int = 1, page_size: int = None,
                         x_openid: Optional[str] = Header(None, alias="X-Openid")):
-    """兼容别名：小程序既有代码调用的是 /violations/list（2026-10-03 由 DSH 新增）
+    """兼容别名：小程序既有代码调用的是 /violations/list
 
     ⚠ 本路由**必须定义在 `/violations/{violation_id}` 之前**：
     FastAPI 按注册顺序匹配，若参数路由在前，"/violations/list" 会先命中
@@ -278,7 +278,7 @@ def wx_violation_detail(violation_id: int,
 
 @router.get("/bind/status")
 def wx_bind_status(x_openid: Optional[str] = Header(None, alias="X-Openid")):
-    """绑定状态 + 可绑定车牌建议（2026-10-03 由 DSH 新增）
+    """绑定状态 + 可绑定车牌建议
 
     从近期违规记录里提取出现过的车牌作为"建议列表"，方便演示时直接点选。
     同时给出 has_binding，供前端做"未绑定则引导"的分支。

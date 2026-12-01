@@ -2,9 +2,9 @@
  * 智瞳灵声管理端 — 设计令牌（Design Tokens）
  * 生成依据：ui-ux-pro-max 设计系统（traffic enforcement admin dashboard,
  *          variance=5 balanced / motion=3 subtle / density=8 dashboard）
- * 生成日期：2026-10-03 · 执行者：DSH
  *
- * 目的：消除"Element Plus 默认主题"带来的 AI 生成感。
+ *
+
  * 现状问题（已诊断）：
  *   - 主色直接用 EP 默认蓝 #409EFF（8 处硬编码）
  *   - 卡片/圆角/阴影/间距全为默认值，无视觉层次
@@ -159,7 +159,7 @@ body {
   letter-spacing: -0.01em;
 }
 
-/* KPI 卡片（2026-10-03 由 DSH 重构：主次分明 + 横向布局）
+/* KPI 卡片
  * 目的：消除"6 个相同方块"的框架默认感 —— 用版式差异制造视觉层次 */
 .zt-kpi {
   background: var(--zt-surface);
@@ -266,7 +266,7 @@ body {
 }
 
 /* ============================================================================
- * 卡片统一语言（2026-10-23 由 DSH 新增）
+ * 卡片统一语言
  * 目的：全站 el-card 默认是 EP 原生样式（16px 圆角未统一、表头 4px 阴影过硬），
  *       与 .zt-kpi 的 12px 圆角 + 极细描边语言不一致，页面上混着两套"卡片"。
  *       这里把 el-card 一并令牌化，所有页面自动受益，无需逐页改 scoped 样式。

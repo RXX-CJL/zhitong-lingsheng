@@ -72,7 +72,7 @@
           红绿灯 检出{{ tlStats.total }} / 判色{{ tlStats.cnn + tlStats.hsv }}
           <b v-if="tlStats.none_dropped">· 拒识{{ tlStats.none_dropped }}</b>
         </span>
-        <!-- ★灯态作用域（2026-10-06 由 DSH 新增）：后端 /status 一直在返回
+        <!-- 灯态作用域：后端 /status 一直在返回
              traffic_light_scope，但前端此前一个字都没用。scope=frame 意味着
              灯态取的是"画面里任意一盏灯" —— 那正是 O19 每循环误报 5~7 次的根因；
              用户不标 ROI 就永远看不见这件事，所以这里做成一眼可辨的警告。 -->
@@ -92,7 +92,7 @@
           <el-option label="本机摄像头" value="camera" />
           <el-option label="CARLA 仿真" value="carla" />
         </el-select>
-        <!-- ★2026-10-06 由 DSH 新增提示：用户反馈"管理端没有给我用来测试视频的入口"，
+        <!-- 新增提示：用户反馈"管理端没有给我用来测试视频的入口"，
              其实入口就是这里 —— 但只写"绝对路径"太隐晦。现在明确告知：
              **按路径直接读原文件，不限大小、不复制**（演示视频 1.1 GB 就是这么跑的）。 -->
         <!-- ⚠ 注意：v-if/v-else 必须成对写在**同一层**。
@@ -113,20 +113,20 @@
         <el-input v-else v-model.number="cameraIndex" size="small" style="width:80px" placeholder="索引" />
         <el-button size="small" type="primary" :loading="busy" @click="startDetection">开始</el-button>
         <el-button size="small" :disabled="!status.running" @click="stopDetection">停止</el-button>
-        <!-- ★2026-10-09 由 DSH 新增：「同步为正在运行的源」。
+        <!-- 「同步为正在运行的源」。
              存在的意义：输入框与"正在跑的源"谁说了算曾经是混乱的 ——
              标定面板跟着输入框走，于是"在错画面上标、存到错的视频"。
              现在面板只认"正在跑的源"，这个按钮用来把输入框也对齐过去。 -->
         <el-button size="small" :disabled="!runningSource" @click="syncSourceToRunning"
                    title="把输入框改成后端当前正在运行的数据源">⟲ 同步运行源</el-button>
         <el-button size="small" @click="openSceneDialog">场景标注</el-button>
-        <!-- ★标定面板入口（2026-10-06 由 DSH 新增）—— 信号灯 ROI 是闯红灯判定的前提 -->
+        <!-- 标定面板入口—— 信号灯 ROI 是闯红灯判定的前提 -->
         <el-button size="small" :type="roiMissing ? 'warning' : 'default'"
                    @click="calDlg = true">
           {{ roiMissing ? '⚠ 测速标定/信号灯ROI（未标）' : '测速标定/信号灯ROI' }}
         </el-button>
       </div>
-      <!-- ★2026-10-09 由 DSH 新增：**"当前生效源"一眼可见 + 不一致时红警告**。
+      <!-- **"当前生效源"一眼可见 + 不一致时红警告**。
            用户此前的困境："输入框总是自己跳变成这个 B 站录制的视频，导致我根本
            没法自己校验" —— 根因是界面上**没有任何地方**告诉他后端到底在跑哪个源。
            现在顶栏第二行直接写出来；两者不一致就整条变红并给出同步按钮。 -->
@@ -186,7 +186,7 @@
           <div v-if="!streamOk" class="video-mask">            <p>视频流未就绪</p>
             <p class="hint">请先选择数据源并点击「开始」</p>
           </div>
-          <!-- 聚焦小窗（2026-10-04 由 DSH 二次改造，用户要求）：
+          <!-- 聚焦小窗：
                用户原话："聚焦小窗口的显示内容直接引用检测框里的内容的就行了"
                -> 不再请求独立的 /zoom-frame 接口，而是**直接裁切实时流里该车辆的
                   检测框区域**，保证"小窗内容 == 画面上框住的那辆车"。
@@ -203,7 +203,7 @@
               </span>
             </div>
           </transition>
-          <!-- 全屏按钮（2026-10-04 由 DSH 新增，用户要求"视频右下角设置一个全屏"）-->
+          <!-- 全屏按钮 -->
           <button class="fs-btn" :title="isFs ? '退出全屏 (Esc)' : '全屏查看细节'"
                   @click="toggleFullscreen">
             <span v-if="!isFs">⛶</span><span v-else>✕</span>
@@ -246,14 +246,14 @@
               <div class="vc-top">
                 <span class="vc-id">ID{{ v.track_id }}</span>
                 <span class="vc-type">{{ v.class_name_cn || v.class_name || '—' }}</span>
-                <!-- ★2026-10-10 由 DSH 新增：车辆已驶出画面、但违规仍在有效期内。
+                <!-- 车辆已驶出画面、但违规仍在有效期内。
                      背景（用户反馈"告警栏很慢、来不及反应"）：违规车闯过停止线后很快
                      驶出画面，原实现会让这条告警**立刻消失**（实测右栏只存在 2.9 秒，
                      而前端 1.5 秒才轮询一次 -> 稍不走运就整段错过）。
                      现在后端保留到 TTL 结束并标 stale=True，这里如实标注，
                      避免用户以为"画面里正在违规的就是它"。 -->
                 <span v-if="v.stale" class="vc-stale" title="该车已驶出画面；这条告警在有效期内仍保留">已离开画面</span>
-                <!-- ★2026-10-10 由 DSH 新增：这条是"重复出现"（跨圈抑制命中）。
+                <!-- 这条是"重复出现"（跨圈抑制命中）。
                      背景：`loop_dedup_sec` 为了不重复存证据，会把同一车同一位置的违规
                      在窗口内压掉；但**告警栏不该因此长时间空着**（用户实测右栏空 129 秒，
                      而画面里车在闯红灯）。现在抑制只作用于"存证据/计费"，展示照常刷新，
@@ -309,11 +309,11 @@
         <span class="con-label">冷却期</span>
         <el-slider v-model="cooldownSec" :min="0" :max="60" :step="1" style="width:180px"
                    @change="pushSettings" show-input size="small" />
-        <!-- ★云端 AI 复核总开关（2026-10-06 由 DSH 新增）
+        <!-- 云端 AI 复核总开关
              用户原话："管理端的云端 ai 复核功能需要添加一个开关，不然现在会一直花没必要的钱。"
              与左边那个「云端复核」**不是一回事**：
                左边 cloud_consult = 逐帧咨询（process_frame 里的 consult_cloud_dual）
-               这个 cloud_review  = 事件级复核（每条违规事件打豆包+Claude+DeepSeek）
+               这个 cloud_review = 事件级复核（每条违规事件打豆包+Claude+DeepSeek）
              关掉后事件转「待人工复核」，不产生任何云调用。 -->
         <el-tooltip placement="top" effect="dark">
           <template #content>
@@ -339,9 +339,9 @@
                      @change="pushCloudConsult">逐帧咨询</el-checkbox>
         <span v-if="!cloudSynced" class="bar-meta ck-warn" style="font-size:12px"
               title="后端未返回云端开关的真实值（读取失败或字段缺失）——为避免误改，已置灰；可点上方「刷新」或重开本页">云端开关未同步·已置灰</span>
-        <!-- 聚焦小窗开关（2026-10-04 由 DSH 新增）：觉得碍眼可一键关闭 -->
+        <!-- 聚焦小窗开关：觉得碍眼可一键关闭 -->
         <el-checkbox v-model="focusPip" size="small">聚焦小窗</el-checkbox>
-        <!-- 标注分级显示（2026-10-04 由 DSH 新增）：车辆多时可降到极简档避免遮挡 -->
+        <!-- 标注分级显示：车辆多时可降到极简档避免遮挡 -->
         <span class="con-label">标注</span>
         <el-select v-model="displayMode" size="small" style="width:104px" @change="pushDisplayMode">
           <el-option label="极简(仅ID)" value="minimal" />
@@ -362,7 +362,7 @@
       </header>
       <div class="wall-grid">
         <div v-if="!evidence.length" class="empty">暂无抓拍</div>
-        <!-- ★2026-10-10 由 DSH 扩展：抓拍证据补上**关键信息**
+        <!-- 扩展：抓拍证据补上**关键信息**
              （用户要求"最好要有违法时间等关键信息"）。
              原先只有 类型 + 紧凑时间戳（20261010 221353），看不出"什么时候违的、哪辆车"。
              现在每张卡片显示：违法类型 / **违法时间(YYYY-MM-DD HH:MM:SS)** / 车辆ID / 置信度。
@@ -380,7 +380,7 @@
       </div>
     </div>
 
-    <!-- ===== 场景标注对话框（2026-10-04 由 DSH 重构，支持多类型区域 + 相机参数）===== -->
+    <!-- ===== 场景标注对话框===== -->
     <el-dialog v-model="sceneDlg" title="场景标注（区域手绘 + 相机参数）"
                width="1180px" :close-on-click-modal="false" top="4vh">
       <div class="scene-tip">
@@ -481,11 +481,11 @@
       </template>
     </el-dialog>
 
-    <!-- ===== 测速标定 + 信号灯 ROI 面板（2026-10-06 由 DSH 新建）=====
+    <!-- ===== 测速标定 + 信号灯 ROI 面板=====
          拆成独立组件而不是继续往这个对话框里堆：原「场景标注」弹窗已有
          多边形区域 + 相机参数两件事，再塞 ROI 框选/停止线/地面点/参数校验
          会变成一个 400 行模板的巨型组件，改一处怕动全身。 -->
-    <!-- ★★2026-10-09 由 DSH 修正（设计单 §12.5 根因 A 的修法 2）：
+    <!-- 修正（设计单 根因 A 的修法 2）：
          `:source` 由 **输入框文本** 改为 **calSrc = 后端正在跑的源**。
          这是"标定没起作用"最直接的一条根因 —— 面板原先跟着输入框走，
          而输入框会被刷新重置成硬编码的旧视频，于是：
@@ -795,7 +795,7 @@ const evidence = ref([])
 const evidenceTotal = ref(0)
 
 const sourceKind = ref('file')
-// ★★2026-10-09 由 DSH 修正（设计单 §12.5 根因 A）：**干掉硬编码的默认源**。
+// 修正（设计单 .5 根因 A）：**干掉硬编码的默认源**。
 //
 // 原来这里写死 'E:\\output\\1\\test_assets\\traffic_videos\\ea1ca6cb….mp4'
 // （一个 B 站测试视频），后果链：
@@ -818,10 +818,10 @@ const settings = reactive({
   enabled_types: { wrong_way: true, red_light: true, illegal_parking: true, lane_departure: true, no_helmet: true, speeding: true },
   pedestrian_display: true,
   cloud_consult: true,
-  // ★事件级云端 AI 复核总开关（2026-10-06 由 DSH 新增，默认开=保持原行为）
+  // 事件级云端 AI 复核总开关
   cloud_review: true,
 })
-// ★★2026-10-09 由 DSH 新增：**云端开关是否已与后端同步**。
+// **云端开关是否已与后端同步**。
 // 上面两个默认值只是"占位"，真正生效的值必须来自后端（loadSettings）；
 // 同步失败时把控件置灰，避免"界面显示的值"与"后端的值"不一致后又把错的值推回去
 // （这正是"开关自动打开"的另一半原因）。
@@ -838,25 +838,25 @@ const confDefault = ref(0.65)
 const holdSec = ref(1.5)
 const cooldownSec = ref(8)
 
-// 聚焦小窗：静态快照（dataURL）+ 目标信息（2026-10-04 由 DSH 重写）
+// 聚焦小窗：静态快照（dataURL）+ 目标信息
 // 内容直接来自"检测框区域"的裁切放大，不再请求独立接口。
 const zoomSnap = ref('')
 const zoomInfo = ref({ id: '', type: '', violation: '' })
-// 聚焦小窗开关（2026-10-04 由 DSH 新增）：默认开启，可关闭以免干扰观察
+// 聚焦小窗开关：默认开启，可关闭以免干扰观察
 const focusPip = ref(true)
-// 标注分级显示（2026-10-04 由 DSH 新增）
+// 标注分级显示
 // 车辆多时画面会被检测框与标签淹没，极简档只画 ID + 方向箭头，
 // 其余信息（速度/车牌/违规类型）由左栏卡片承载。
 const displayMode = ref('minimal')
 const sceneDlg = ref(false)
-// ★测速标定 + 信号灯 ROI 面板（2026-10-06 由 DSH 新增）
+// 测速标定 + 信号灯 ROI 面板
 const calDlg = ref(false)
 const roiMissing = ref(false)
 // 运行时的灯态作用域（只用于状态条徽标，**不回写** roiMissing，见 refresh() 里的注释）
 const lightScope = ref('')
 
 // ============================================================================
-// ★★2026-10-09 由 DSH 新增：**"正在跑的源"必须可观测、且是标定的唯一依据**
+// **"正在跑的源"必须可观测、且是标定的唯一依据**
 //    （设计单 §12.5 根因 A 的修法 0~4）
 //
 // 核心原则一句话：**标定面板的源 = 后端正在跑的源，不是输入框里的文本**。
@@ -896,7 +896,7 @@ watch(sourceValue, (v) => {
 })
 
 // ============================================================================
-// ★★2026-10-11 由 DSH 新增：**WebSocket 推送 -> 立刻刷新违规告警**
+// **WebSocket 推送 -> 立刻刷新违规告警**
 //
 // 用户问："速度还是比视频左上角出现的检测要慢一些，这是为什么？明明用的是同一个代码"
 // 原因不是同一段代码，而是**两条不同的链路**：
@@ -958,7 +958,7 @@ function connectViolationWs() {
     let msg = null
     try { msg = JSON.parse(ev.data) } catch (e) { return }
     if (!msg || msg.event !== 'violation_detected') return
-    // ★★2026-10-11 由 DSH 修改：**去掉 150ms 去抖，收到推送立刻刷新**。
+    // **去掉 150ms 去抖，收到推送立刻刷新**。
     //
     // 用户的问题很关键："我感觉现在这个（去抖）好像没有用了吧？
     //   左边都不需要这个，因为只要告警卡片出现并停留就只算作一次不就行了？"
@@ -1061,7 +1061,7 @@ let timer = null
 let zoomTimer = null
 
 function dirCn(d) {
-  // 2026-10-03 由 DSH 修正：原来对未识别值直接回显英文（界面出现 "unknown"）
+  // 原来对未识别值直接回显英文（界面出现 "unknown"）
   const m = {
     up: '向上', down: '向下', left: '向左', right: '向右',
     stationary: '静止', still: '静止',
@@ -1083,10 +1083,10 @@ function onStreamError() {
   }
 }
 
-/** 测速可信度 -> 中文（2026-10-03 由 DSH 新增）
- *  后端 speed_calibration 的 confidence 取值：
- *    calibrated / low_samples / low_quality / assumed / unavailable
- */
+/** 测速可信度 -> 中文
+ * 后端 speed_calibration 的 confidence 取值：
+ * calibrated / low_samples / low_quality / assumed / unavailable
+  */
 function speedConfCn(c) {
   const m = {
     calibrated: '已标定',
@@ -1129,7 +1129,7 @@ async function refresh() {
       status.value = s.data
       tlStats.value = s.data.traffic_light_stats || {}
     }
-    // ★2026-10-06 由 DSH 修正：这里原来直接写 roiMissing，而 /status 在**未启动检测**时
+    // 这里原来直接写 roiMissing，而 /status 在**未启动检测**时
     //   固定返回 traffic_light_scope="frame"，于是每 1.5 秒的轮询都会把
     //   loadRoiState() 得出的"该源尚未标注 ROI"结论**覆盖成 false**
     //   -> 按钮永远不显示"未标"警告（实测：接口明说 roi=0，按钮却一直是默认态）。
@@ -1137,7 +1137,7 @@ async function refresh() {
     //     roiMissing  —— 只由"该源的场景标注里有没有 traffic_light_roi"决定（loadRoiState）
     //     lightScope  —— 运行时的灯态作用域（只喂给状态条徽标，不再回写按钮）
     //
-    // ★★2026-10-09 由 DSH 修复：**`sc` 从来没有被定义过**（未定义变量）。
+    // **`sc` 从来没有被定义过**（未定义变量）。
     //   JS 抛 ReferenceError -> 被本函数末尾的 `catch { /* 静默 */ }` 吞掉 ->
     //   **从这一行往下的代码全部不执行**，包括 /realtime/vehicles 的赋值与
     //   聚焦小窗，于是"左右分流车辆栏"永远空、灯态徽标永远不亮。
@@ -1192,20 +1192,20 @@ async function refresh() {
   }
 }
 
-/** 聚焦小窗：**直接裁切检测框区域**（2026-10-04 由 DSH 重写，用户要求）
+/** 聚焦小窗：**直接裁切检测框区域**
  *
  * 用户原话："聚焦小窗口的显示内容直接引用检测框里的内容的就行了"
  *
  * 原实现请求 /api/realtime/zoom-frame（后端按 track_id 重新取帧裁切），
  * 问题：① 小窗内容与画面上框住的区域可能不一致（时间差）
- *       ② 多一次 HTTP 往返
+ * ② 多一次 HTTP 往返
  * 现改为：把**已经绘制好的一帧**（就是画面上正在显示的那帧）画到 canvas，
- *        再按该车辆的 bbox 裁切并放大 -> 保证小窗内容 == 画面框住的内容。
+ * 再按该车辆的 bbox 裁切并放大 -> 保证小窗内容 == 画面框住的内容。
  *
  * 注意：流是 MJPEG（每帧独立编码），若直接对 <img> 做 canvas 抽样在部分
  * 场景会因二次解码而闪；因此这里**一次采样后转为静态快照**展示，
  * 不逐帧重绘，既稳定又省 CPU。
- */
+  */
 function captureBBoxSnapshot(target) {
   const img = videoImg.value
   if (!img) return null
@@ -1260,7 +1260,7 @@ function triggerZoom(target) {
   zoomTimer = setTimeout(() => { zoomSnap.value = '' }, 1600)   // 定格后收起
 }
 
-// ---------- 全屏（2026-10-04 由 DSH 新增，用户要求）----------
+// ---------- 全屏----------
 const videoWrap = ref(null)
 const videoImg = ref(null)
 const isFs = ref(false)
@@ -1338,7 +1338,7 @@ async function stopDetection() {
 
 async function pushSettings() {
   try {
-    // ★★2026-10-09 由 DSH 修复：**不再连带推送两个付费云端开关**。
+    // **不再连带推送两个付费云端开关**。
     //
     // 用户报的现象："两个云端开关有时候会自动打开"。
     // 根因（设计单 §8）：本函数被"检测项勾选 / 置信度滑条 / 确认时长 / 冷却期"
@@ -1379,10 +1379,10 @@ async function pushCloudConsult() {
   }
 }
 
-/** ★云端 AI 复核总开关（2026-10-06 由 DSH 新增）
- *  只改这一项（不连带推其它设置），并按后端返回的实际值回写，
- *  避免"界面显示关了、后端其实还开着"这种最费钱的假象。
- */
+/** 云端 AI 复核总开关
+ * 只改这一项（不连带推其它设置），并按后端返回的实际值回写，
+ * 避免"界面显示关了、后端其实还开着"这种最费钱的假象。
+  */
 async function pushCloudReview() {
   try {
     const r = await api.post('/realtime/settings', { cloud_review: settings.cloud_review })
@@ -1400,7 +1400,7 @@ async function pushCloudReview() {
   }
 }
 
-/** 切换标注档位（2026-10-04 由 DSH 新增）——只改这一项，不连带推其它设置 */async function pushDisplayMode() {
+/* * 切换标注档位——只改这一项，不连带推其它设置 */async function pushDisplayMode() {
   try {
     const r = await api.post('/realtime/settings', { display_mode: displayMode.value })
     const d = r?.data?.data || r?.data
@@ -1419,7 +1419,7 @@ async function loadSettings() {
       if (Array.isArray(d.effective_model_sequence)) {
         effectiveModelSequence.value = d.effective_model_sequence
       }
-      // ★★2026-10-09 由 DSH 修复（fail-open）：原来写的是 `d.cloud_consult !== false`
+      // 修复（fail-open）：原来写的是 `d.cloud_consult !== false`
       //   —— 字段**缺失**（后端异常/返回空对象）时会当成 true，于是界面显示"已开"，
       //   再叠加 pushSettings 的连带推送就真的把它打开了。
       //   现在：**只有后端明确返回布尔值才回写**；拿不到就保持"未同步"并置灰控件，
@@ -1453,13 +1453,13 @@ async function loadSettings() {
   }
 }
 
-/** 兼容两种响应结构（2026-10-03 由 DSH 修正）
+/** 兼容两种响应结构
  *
  * 本项目的 api 实例装有响应拦截器，会把 axios 的 response.data **解包**，
  * 因此 r.data 直接就是后端 JSON（{"success":true,"data":[...],"total":N}）。
  * 但部分调用点（如 realtimeRequest）或未来改动可能不解包，故此处两种都兼容。
  * 之前直接写 r?.data?.data 取到 undefined，导致证据墙恒空。
- */
+  */
 function unwrapPayload(r) {
   const d = r?.data
   if (d && typeof d === 'object' && !Array.isArray(d) && ('data' in d || 'success' in d)) {
@@ -1471,7 +1471,7 @@ function unwrapPayload(r) {
 
 async function loadEvidence() {
   try {
-    // 数据源改用 /api/realtime/evidence（2026-10-03 由 DSH 修正）
+    // 数据源改用 /api/realtime/evidence
     // 原实现调 /violations/list 且图片路径靠猜，实测抓拍墙恒空。
     const r = await api.get('/realtime/evidence', { params: { limit: 24 } })
     const payload = unwrapPayload(r)
@@ -1503,7 +1503,7 @@ function onSourceKindChange() {
   }
 }
 
-// ===== 测速标定 + 信号灯 ROI（2026-10-06 由 DSH 新增）=====
+// ===== 测速标定 + 信号灯 ROI=====
 /** 保存标定后回读一次，让按钮的"未标"警告立刻消失 */
 async function onCalibrationSaved(cfg) {
   const n = (cfg?.traffic_light_roi || []).length
@@ -1519,7 +1519,7 @@ async function onCalibrationSaved(cfg) {
 /** 只读一次场景标注，判断是否已标信号灯 ROI（供按钮提示） */
 async function loadRoiState() {
   try {
-    // ★2026-10-09 由 DSH 修正：读**正在运行的源**的标注，而不是输入框的源。
+    // 读**正在运行的源**的标注，而不是输入框的源。
     // 否则会出现"按钮说未标、其实运行中的源已标好"（或反过来），
     // 同一个"输入框 ≠ 运行源"的病根。
     const r = await api.get('/scene/config', { params: { source: calSrc.value } })
@@ -1528,7 +1528,7 @@ async function loadRoiState() {
   } catch (e) { /* 未标注过：保持原状态 */ }
 }
 
-// ★2026-10-09 由 DSH 新增：**源一变就重新判断"ROI 标没标"**。
+// **源一变就重新判断"ROI 标没标"**。
 // 实测踩到：页面挂载时后端还没在跑（runningSource 为空 -> 请求打到空源 ->
 // roiMissing=true），之后 /status 回来了、源变成了已标定的演示视频，
 // 但按钮**一直停在"⚠（未标）"** —— 又是一次"结论算对了、却没有更新时机"。
@@ -1536,7 +1536,7 @@ watch(calSrc, (v, ov) => {
   if (v && v !== ov) loadRoiState()
 })
 
-// ===== 场景标注（2026-10-04 由 DSH 重构：多类型区域 + 相机参数）=====
+// ===== 场景标注=====
 // 用户原话："导入视频时最关键的斑马线，公路，人行道，可停车，不可停车……
 //           最好需要人工手绘的步骤怎么不见了？"
 // 另外实测证明：几何测速必须知道相机真实参数，否则偏 2.4 倍甚至算出 158km/h。
@@ -1551,7 +1551,7 @@ const zoneType = ref('crosswalk')
 const zones = ref([])                       // [{type, points:[[x,y],...]}]
 const saveBusy = ref(false)
 const cam = reactive({ height: 8.0, pitch: -20.0, fov: 70.0 })
-// 已载入的行驶方向（2026-10-06 由 DSH 新增）：保存时沿用而不是硬编码，
+// 已载入的行驶方向：保存时沿用而不是硬编码，
 // 避免把 scene 里人工/标定得到的 road_direction 冲掉。
 const roadDir = ref('')
 
@@ -1683,14 +1683,14 @@ async function saveScene() {
       fov_deg: cam.fov,
       frame_width: frameW.value,
       frame_height: frameH.value,
-      // ★2026-10-06 由 DSH 新增：**清除**历史遗留的 pixel_per_meter。
+      // **清除**历史遗留的 pixel_per_meter。
       // 病根链：realtime_detector 的 scene_config 默认塞 `pixel_per_meter: 10`
       // （违停/旧规则兜底用），只要它落在 scene 标注里，就会一路传进
       // SpeedCalibrator 并**抢在相机几何之前**当上标定依据 ——
       // 表现为后台显示"已标定（手工 ppm）"，但地平线/ppm 表/可解比例全空。
       // 本页只负责人手绘区域与相机几何，因此明确清除该字段（传 null 即删除）。
       pixel_per_meter: null,
-      // ★2026-10-06 由 DSH 修正：原来硬编码 'south'，会把盘上的 road_direction
+      // 原来硬编码 'south'，会把盘上的 road_direction
       // 覆盖掉（演示视频实测盘上是 'up'）。而且本演示机位是纵深机位，
       // "画面左右"推不出车道方向 —— 逆行判定故意留空（判不准就不判）。
       // 这里改成"沿用已载入的值，没有就不发这个字段"。
@@ -1730,21 +1730,21 @@ onMounted(() => {
   carlaStatusTimer = setInterval(refreshCarlaStatus, 5000)
   trafficStateTimer = setInterval(refreshTrafficState, 2000)
   loadEvidence()
-  loadRoiState()          // 2026-10-06 由 DSH 新增：按钮上标出"信号灯 ROI 未标"
+  loadRoiState()          // 按钮上标出"信号灯 ROI 未标"
   loadDemoUrl()           // 2026-11-19：顶栏「视频接入」地址
-  // ★2026-10-09 由 DSH 新增：把输入框对齐到"后端正在跑的源"（只对齐一次）。
+  // 把输入框对齐到"后端正在跑的源"（只对齐一次）。
   // 这是"干掉硬编码默认源"后的配套动作 —— 否则用户每次刷新都要手打一遍长路径。
   syncFromStatusOnce()
-  // ★2026-10-10 由 DSH 调整：1.5s -> 0.8s。
+  // 调整：1.5s -> 0.8s。
   //   实测右栏一条违规的可见窗口只有 ~2.9 秒，而 1.5 秒的轮询意味着
   //   "最坏情况整段错过"（用户反馈"来不及反应"）。配合后端保留已离开画面的告警，
   //   这里再把采样周期缩短到 0.8 秒，让告警更快出现。
   timer = setInterval(refresh, 800)
-  // ★2026-10-11 由 DSH 新增：接上违规 WebSocket 推送 —— 后端一判定成立就**立刻**刷新，
+  // 接上违规 WebSocket 推送 —— 后端一判定成立就**立刻**刷新，
   //   不再等下一次轮询（实测后端->接口延迟 0ms，慢的全是轮询等待）。
   //   轮询保留作为兜底（断线/后端没推时仍能更新）。
   connectViolationWs()
-  // 全屏状态监听（2026-10-04 由 DSH 新增）：让按钮图标随状态切换
+  // 全屏状态监听：让按钮图标随状态切换
   document.addEventListener('fullscreenchange', onFsChange)
 })
 onUnmounted(() => {
@@ -1798,11 +1798,11 @@ onUnmounted(() => {
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .dot.on { background: var(--zt-success); box-shadow: 0 0 0 3px rgba(22,163,74,.18); }
 .dot.off { background: var(--zt-text-muted); }
-/* 云端复核关闭时的醒目提示（2026-10-06 由 DSH 新增） */
+/* 云端复核关闭时的醒目提示 */
 .ck-warn :deep(.el-checkbox__label) { color: #b45309; font-weight: 600; }
-/* 灯态作用域徽标（2026-10-06 由 DSH 新增）：未标 ROI 必须一眼看出来 */
+/* 灯态作用域徽标：未标 ROI 必须一眼看出来 */
 .bar-meta.scope { padding: 1px 7px; border-radius: 9px; border: 1px solid transparent; }
-/* ★2026-10-10 由 DSH 新增：右栏"已离开画面"的违规卡片标记
+/* 右栏"已离开画面"的违规卡片标记
    背景：违规车驶出画面后告警会保留到 TTL 结束，必须让用户一眼看出
    "这条不是画面里正在违规的那辆车"，否则会造成误判。 */
 .vc-stale {
@@ -1827,7 +1827,7 @@ onUnmounted(() => {
 .scope--roi_miss { color: #b91c1c; background: rgba(239, 68, 68, .12);
   border-color: rgba(239, 68, 68, .4); font-weight: 600; }
 
-/* ★2026-10-09 由 DSH 新增：「当前生效源」条（baseline 独占一行）
+/* 「当前生效源」条（baseline 独占一行）
    存在意义：界面上必须有一处**直接告诉用户后端在跑哪个视频**，
    否则用户无法自己校验标定到底标到哪去了（这正是上一轮的核心痛点）。 */
 .src-bar {
@@ -1856,7 +1856,7 @@ onUnmounted(() => {
   transition: transform .55s var(--zt-ease), box-shadow .55s var(--zt-ease);
   will-change: transform;
 }
-/* 两侧向中央倾斜（2026-10-03 由 DSH 加大角度：9° -> 16°，包裹感更强） */
+/* 两侧向中央倾斜 */
 .panel--left  { transform: rotateY(16deg) translateZ(-30px) scale(.97); transform-origin: right center; }
 .panel--right { transform: rotateY(-16deg) translateZ(-30px) scale(.97); transform-origin: left center; }
 .stage:hover .panel--left  { transform: rotateY(11deg) translateZ(-14px) scale(.985); }
@@ -1898,7 +1898,7 @@ onUnmounted(() => {
 .vc-speed.muted { color: var(--zt-text-muted); }
 .vc-dir { font-size: 11px; color: var(--zt-text-muted); }
 .vc-conf { margin-left: auto; font-family: var(--zt-font-mono); font-size: 12px; color: var(--zt-danger); }
-/* 真实车速 + 可信度徽标（2026-10-03 由 DSH 新增） */
+/* 真实车速 + 可信度徽标 */
 .vc-speedkm { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .vc-kmh { font-family: var(--zt-font-mono); font-size: 13px; font-weight: 600; color: var(--zt-text); }
 .vc-kmh i { font-style: normal; font-size: 10px; color: var(--zt-text-muted); margin-left: 1px; }
@@ -1950,7 +1950,7 @@ onUnmounted(() => {
 @keyframes blink { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
 
 /* 拉近-定格-拉远 图层（仅展示） */
-/* 全屏按钮（2026-10-04 由 DSH 新增）：视频右下角，悬停淡入 */
+/* 全屏按钮：视频右下角，悬停淡入 */
 .fs-btn {
   position: absolute; right: 10px; bottom: 10px; z-index: 6;
   width: 32px; height: 32px; border-radius: 6px; cursor: pointer;
@@ -1990,7 +1990,7 @@ onUnmounted(() => {
 .video-wrap:fullscreen .zoom-pip { width: 22%; max-width: 460px; right: 20px; bottom: 20px; }
 .video-wrap:fullscreen .fs-btn { right: 20px; bottom: 20px; opacity: .8; }
 .zoom-pip-cap b { font-weight: 600; }
-/* 聚焦小窗（画中画）：右下角，不遮挡主画面（2026-10-04 由 DSH 重写） */
+/* 聚焦小窗（画中画）：右下角，不遮挡主画面 */
 .zoom-pip {
   position: absolute; right: 12px; bottom: 12px;
   width: 30%; max-width: 320px;
@@ -2038,7 +2038,7 @@ onUnmounted(() => {
 .shot-time { position: absolute; bottom: 4px; right: 4px; font-size: 10px; color: #fff;
   background: rgba(0,0,0,.55); padding: 0 4px; border-radius: 2px; }
 
-/* ---------- 场景标注对话框（2026-10-04 由 DSH 重构）---------- */.scene-body { display: grid; grid-template-columns: 1fr 320px; gap: 14px; }
+/* ---------- 场景标注对话框---------- */.scene-body { display: grid; grid-template-columns: 1fr 320px; gap: 14px; }
 .scene-left { min-width: 0; }
 .scene-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .st-label { font-size: 12px; color: var(--zt-text-muted); }
